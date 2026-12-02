@@ -1,0 +1,25 @@
+[package]
+name = "fotos-core"
+description = "Catálogo local de fotos: escaneo de solo lectura, metadatos, duplicados y unidades."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
+kamadak-exif = "0.6"
+blake3 = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
+walkdir = "2"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+dirs = "6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile = "3"
+walkdir = "2"
+blake3 = "1"

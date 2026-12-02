@@ -1,0 +1,36 @@
+# App Fotos
+
+Explorador de fotos para Windows 11, en español, al estilo de Google Fotos.
+Funciona sin conexión, es gratis y trabaja con fotos del ordenador, pendrives y
+discos externos.
+
+## Regla principal
+
+Los originales **nunca** se mueven, renombran, copian, borran ni modifican.
+Las carpetas de origen solo se leen. El catálogo (`catalogo.db`) y las
+miniaturas se guardan en `%LOCALAPPDATA%\AppFotos`.
+
+## Estado
+
+- [x] Paso 1: catálogo y escaneo seguro (`crates/fotos-core`)
+  - Unidades reconocidas por número de serie del volumen, no por la letra.
+  - Escaneo incremental de solo lectura, con progreso y cancelación.
+  - Fecha EXIF → fecha en el nombre (Android/WhatsApp) → fecha del archivo
+    (estas dos marcadas como aproximadas). Corrección solo en el catálogo.
+  - GPS desde EXIF.
+  - Sin duplicados: la misma foto en varias ubicaciones se ve una sola vez.
+  - Archivos ilegibles registrados sin detener el escaneo.
+- [ ] Paso 2: interfaz al estilo Google Fotos (Tauri)
+- [ ] Paso 3: lugares, álbumes y caras
+- [ ] Paso 4: pruebas e instalador para Windows
+
+## Pruebas
+
+```
+cargo test -p fotos-core
+```
+
+`tests/originales_intactos.rs` comprueba con fotos de ejemplo que escanear y
+organizar conserva rutas, contenido y fechas de modificación de los originales,
+y que un pendrive desconectado y reconectado con otra letra recupera su
+catálogo sin duplicados.

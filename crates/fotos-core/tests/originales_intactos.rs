@@ -384,3 +384,57 @@ fn revisar_duplicadas_y_borrosas_sin_borrar_nada() {
 
     assert_eq!(before, fingerprint(&dir), "revisar no debe tocar los originales");
 }
+
+#[test]
+fn girar_solo_cambia_el_catalogo() {
+    let e = env();
+    let dir = e.base.join("C/Fotos");
+    sample_photos(&dir);
+    let vols = FakeVolumes::new();
+    vols.connect("NTFS-1", "Windows", &e.base.join("C"), false);
+    scan(&e.catalog, &vols, &dir, &e.opts, &no_cancel(), |_| {}).unwrap();
+    let before = fingerprint(&dir);
+    let p = e.catalog.timeline(None).unwrap()[0].clone();
+    e.catalog.set_rotation(p.id, 90).unwrap();
+    e.catalog.set_rotation(p.id, 90 + 180 + 360).unwrap();
+    let r = e.catalog.timeline(None).unwrap().into_iter().find(|x| x.id == p.id).unwrap();
+    assert_eq!(r.rotation, 270);
+    assert_eq!(before, fingerprint(&dir));
+}
+
+#[test]
+fn eliminar_solo_lo_elegido_y_quitar_unidad_no_borra() {
+    let e = env();
+    let dir = e.base.join("C/Fotos");
+    sample_photos(&dir);
+    let vols = FakeVolumes::new();
+    vols.connect("NTFS-1", "Windows", &e.base.join("C"), false);
+    scan(&e.catalog, &vols, &dir, &e.opts, &no_cancel(), |_| {}).unwrap();
+
+    // Eliminar una copia de la foto duplicada: la otra se queda.
+    let (photo, locs) = e.catalog.review_duplicates().unwrap().remove(0);
+    let victim = locs.iter().find(|l| l.full_path.contains("Copias")).unwrap();
+    let mut before = fingerprint(&dir);
+    let rep = fotos_core::delete::trash_files(&e.catalog, &[victim.file_id]).unwrap();
+    assert_eq!(rep.deleted, 1, "{rep:?}");
+    assert!(!Path::new(&victim.full_path).exists());
+    before.remove(Path::new("Copias/copia de belluno.jpg"));
+    // La carpeta que la contenía cambia su fecha (normal al quitar un archivo).
+    before.remove(Path::new("Copias"));
+    let mut after = fingerprint(&dir);
+    after.remove(Path::new("Copias"));
+    assert_eq!(before, after, "solo debe desaparecer la copia elegida");
+    assert_eq!(e.catalog.locations(photo.id).unwrap().len(), 1);
+    assert!(e.catalog.review_duplicates().unwrap().is_empty());
+
+    // Re-escanear no la «resucita» ni cuenta nada raro.
+    let r = scan(&e.catalog, &vols, &dir, &e.opts, &no_cancel(), |_| {}).unwrap();
+    assert_eq!((r.added, r.duplicates), (0, 0), "{r:?}");
+
+    // Quitar la unidad del catálogo no toca ningún archivo.
+    let before = fingerprint(&dir);
+    let vid = e.catalog.volumes().unwrap()[0].id;
+    e.catalog.remove_volume(vid).unwrap();
+    assert!(e.catalog.timeline(None).unwrap().is_empty());
+    assert_eq!(before, fingerprint(&dir));
+}

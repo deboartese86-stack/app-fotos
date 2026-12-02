@@ -3,8 +3,12 @@
 //! Regla principal: los originales nunca se tocan. Este crate solo abre los
 //! archivos de origen para **leerlos**; todo lo que escribe (catálogo SQLite y
 //! miniaturas) va a la carpeta de datos del usuario (`%LOCALAPPDATA%\AppFotos`).
+//!
+//! Única excepción: el módulo [`delete`], que envía a la Papelera las fotos que
+//! el usuario elige eliminar, siempre tras confirmarlo en la app.
 
 pub mod catalog;
+pub mod delete;
 pub mod error;
 pub mod metadata;
 pub mod paths;

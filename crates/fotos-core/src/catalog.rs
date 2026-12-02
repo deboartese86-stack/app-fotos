@@ -59,11 +59,15 @@ pub struct PhotoRow {
     pub name: String,
     /// `true` si ninguna de sus unidades está conectada ahora.
     pub offline: bool,
+    /// Giro elegido por el usuario (0, 90, 180, 270). Solo en el catálogo.
+    pub rotation: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Location {
+    pub file_id: i64,
     pub volume_label: String,
+    pub removable: bool,
     pub connected: bool,
     pub rel_path: String,
     /// Ruta completa actual (si la unidad está conectada) o la última conocida.
@@ -104,7 +108,8 @@ CREATE TABLE IF NOT EXISTS photos (
     height        INTEGER,
     thumb         TEXT,
     sharpness     REAL,
-    review_ok     INTEGER NOT NULL DEFAULT 0
+    review_ok     INTEGER NOT NULL DEFAULT 0,
+    user_rotation INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS photos_date ON photos (COALESCE(user_taken_at, taken_at));
 
@@ -140,6 +145,7 @@ impl Catalog {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Self { conn })
     }
 
@@ -407,7 +413,8 @@ impl Catalog {
                     p.lat, p.lon, p.width, p.height, p.thumb,
                     (SELECT f.rel_path FROM files f WHERE f.photo_id = p.id AND f.status = 'ok' ORDER BY f.rel_path LIMIT 1),
                     NOT EXISTS (SELECT 1 FROM files f JOIN volumes v ON v.id = f.volume_id
-                                WHERE f.photo_id = p.id AND f.status = 'ok' AND v.connected = 1)
+                                WHERE f.photo_id = p.id AND f.status = 'ok' AND v.connected = 1),
+                    p.user_rotation
              FROM photos p
              WHERE EXISTS (SELECT 1 FROM files f WHERE f.photo_id = p.id AND f.status = 'ok'
                            AND (?1 IS NULL OR f.volume_id = ?1))
@@ -430,21 +437,33 @@ impl Catalog {
                 thumb: r.get(9)?,
                 name: rel.rsplit('/').next().unwrap_or(&rel).to_string(),
                 offline: r.get(11)?,
+                rotation: r.get(12)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     pub fn locations(&self, photo_id: i64) -> Result<Vec<Location>> {
-        let mut st = self.conn.prepare(
-            "SELECT v.label, v.connected, v.mount_root, f.rel_path
+        self.locations_where("f.photo_id = ?1", photo_id)
+    }
+
+    /// Ubicación de una copia concreta (por id de archivo).
+    pub fn location_of_file(&self, file_id: i64) -> Result<Option<Location>> {
+        Ok(self.locations_where("f.id = ?1", file_id)?.into_iter().next())
+    }
+
+    fn locations_where(&self, cond: &str, id: i64) -> Result<Vec<Location>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT v.label, v.connected, v.mount_root, f.rel_path, f.id, v.removable
              FROM files f JOIN volumes v ON v.id = f.volume_id
-             WHERE f.photo_id = ?1 AND f.status = 'ok' ORDER BY v.connected DESC, v.label",
-        )?;
-        let rows = st.query_map([photo_id], |r| {
+             WHERE {cond} AND f.status = 'ok' ORDER BY v.connected DESC, v.label, f.rel_path"
+        ))?;
+        let rows = st.query_map([id], |r| {
             let root: String = r.get(2)?;
             let rel: String = r.get(3)?;
             Ok(Location {
+                file_id: r.get(4)?,
+                removable: r.get(5)?,
                 volume_label: r.get(0)?,
                 connected: r.get(1)?,
                 full_path: crate::paths::from_rel(Path::new(&root), &rel)
@@ -506,6 +525,52 @@ impl Catalog {
         Ok(())
     }
 
+    /// Giro de la foto, guardado **solo en el catálogo**.
+    pub fn set_rotation(&self, photo_id: i64, degrees: i64) -> Result<()> {
+        let d = degrees.rem_euclid(360) / 90 * 90;
+        self.conn
+            .execute("UPDATE photos SET user_rotation = ?2 WHERE id = ?1", params![photo_id, d])?;
+        Ok(())
+    }
+
+    /// Ruta completa actual de un archivo y si su unidad está conectada.
+    pub fn file_path(&self, file_id: i64) -> Result<Option<(String, bool)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT v.mount_root, f.rel_path, v.connected FROM files f
+                 JOIN volumes v ON v.id = f.volume_id WHERE f.id = ?1 AND f.status = 'ok'",
+                [file_id],
+                |r| {
+                    let root: String = r.get(0)?;
+                    let rel: String = r.get(1)?;
+                    Ok((
+                        crate::paths::from_rel(Path::new(&root), &rel).to_string_lossy().into_owned(),
+                        r.get(2)?,
+                    ))
+                },
+            )
+            .optional()?)
+    }
+
+    /// El archivo se ha enviado a la Papelera desde la app.
+    pub fn mark_file_deleted(&self, file_id: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE files SET status = 'missing' WHERE id = ?1", [file_id])?;
+        Ok(())
+    }
+
+    /// Deja de mostrar una unidad en la app. **No borra ningún archivo**:
+    /// solo olvida su catálogo. Se puede volver a añadir cuando se quiera.
+    pub fn remove_volume(&self, volume_id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM files WHERE volume_id = ?1", [volume_id])?;
+        tx.execute("DELETE FROM sources WHERE volume_id = ?1", [volume_id])?;
+        tx.execute("DELETE FROM volumes WHERE id = ?1", [volume_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn unreadable(&self) -> Result<Vec<(String, String)>> {
         let mut st = self.conn.prepare(
             "SELECT v.mount_root, f.rel_path, COALESCE(f.error, '') FROM files f
@@ -543,6 +608,9 @@ fn migrate(conn: &Connection) -> Result<()> {
     };
     if !cols.iter().any(|c| c == "sharpness") {
         conn.execute_batch("ALTER TABLE photos ADD COLUMN sharpness REAL")?;
+    }
+    if !cols.iter().any(|c| c == "user_rotation") {
+        conn.execute_batch("ALTER TABLE photos ADD COLUMN user_rotation INTEGER NOT NULL DEFAULT 0")?;
     }
     if !cols.iter().any(|c| c == "review_ok") {
         conn.execute_batch("ALTER TABLE photos ADD COLUMN review_ok INTEGER NOT NULL DEFAULT 0")?;

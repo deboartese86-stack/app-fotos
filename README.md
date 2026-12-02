@@ -6,8 +6,14 @@ discos externos.
 
 ## Regla principal
 
-Los originales **nunca** se mueven, renombran, copian, borran ni modifican.
-Las carpetas de origen solo se leen. El catálogo (`catalogo.db`) y las
+Los originales **nunca** se mueven, renombran, copian ni modifican. Las
+carpetas de origen solo se leen. Girar una foto o corregir su fecha se guarda
+solo en el catálogo.
+
+Única excepción, pedida expresamente: **Eliminar**. La usuaria puede elegir
+fotos y, tras confirmarlo, la app las envía a la Papelera de Windows (en
+pendrives y discos externos, donde Windows no tiene Papelera, avisa de que el
+borrado es definitivo). «Quitar del catálogo» una unidad no borra nada. El catálogo (`catalogo.db`) y las
 miniaturas se guardan en `%LOCALAPPDATA%\AppFotos`.
 
 ## Estado

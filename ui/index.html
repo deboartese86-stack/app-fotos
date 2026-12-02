@@ -22,6 +22,14 @@
     </button>
   </header>
 
+  <div id="selbar" class="selbar" hidden>
+    <button id="sel-clear" class="icon-btn dark" title="Quitar selección (Esc)" aria-label="Quitar selección"><svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button>
+    <strong id="sel-count"></strong>
+    <span class="grow"></span>
+    <button id="sel-rotate" class="btn"><svg viewBox="0 0 24 24"><path d="M15.55 5.55 11 1v3.07A8 8 0 0 0 4 12a8 8 0 0 0 7 7.93v-2.02A6 6 0 0 1 6 12a6 6 0 0 1 5-5.91V10l4.55-4.45zM19.93 11a7.9 7.9 0 0 0-1.62-3.89l-1.42 1.42c.54.75.88 1.6 1.02 2.47h2.02zM13 17.9v2.02a7.9 7.9 0 0 0 3.9-1.61l-1.44-1.44c-.75.54-1.59.89-2.46 1.03zm3.89-2.42 1.42 1.41A7.9 7.9 0 0 0 19.93 13h-2.02a5.9 5.9 0 0 1-1.02 2.48z"/></svg>Girar</button>
+    <button id="sel-delete" class="btn danger"><svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>Eliminar</button>
+  </div>
+
   <nav class="sidebar" aria-label="Secciones">
     <button class="nav active" data-view="fotos">
       <svg viewBox="0 0 24 24"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg>
@@ -58,6 +66,8 @@
     <div class="viewer-top">
       <button id="v-close" class="icon-btn" title="Cerrar (Esc)" aria-label="Cerrar"><svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button>
       <div class="v-title" id="v-title"></div>
+      <button id="v-rotate" class="icon-btn" title="Girar (R)" aria-label="Girar"><svg viewBox="0 0 24 24"><path d="M15.55 5.55 11 1v3.07A8 8 0 0 0 4 12a8 8 0 0 0 7 7.93v-2.02A6 6 0 0 1 6 12a6 6 0 0 1 5-5.91V10l4.55-4.45zM19.93 11a7.9 7.9 0 0 0-1.62-3.89l-1.42 1.42c.54.75.88 1.6 1.02 2.47h2.02zM13 17.9v2.02a7.9 7.9 0 0 0 3.9-1.61l-1.44-1.44c-.75.54-1.59.89-2.46 1.03zm3.89-2.42 1.42 1.41A7.9 7.9 0 0 0 19.93 13h-2.02a5.9 5.9 0 0 1-1.02 2.48z"/></svg></button>
+      <button id="v-delete" class="icon-btn" title="Eliminar (Supr)" aria-label="Eliminar"><svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button>
       <button id="v-info-toggle" class="icon-btn" title="Información (I)" aria-label="Información"><svg viewBox="0 0 24 24"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16z"/></svg></button>
     </div>
     <div class="v-stage">
@@ -86,6 +96,17 @@
         <div id="v-locations"></div>
       </div>
     </aside>
+  </div>
+
+  <div id="confirm" class="modal-back" hidden>
+    <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="c-title">
+      <h2 id="c-title"></h2>
+      <div id="c-text"></div>
+      <div class="modal-actions">
+        <button id="c-cancel" class="btn">Cancelar</button>
+        <button id="c-ok" class="btn danger"></button>
+      </div>
+    </div>
   </div>
 
   <div id="toast" class="toast" hidden></div>

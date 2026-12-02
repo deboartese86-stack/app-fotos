@@ -14,6 +14,7 @@ const S = {
   volumes: [],
   dismissed: new Set(),
   viewerIndex: -1,
+  selected: new Set(),  // ids de fotos seleccionadas
 };
 
 const $ = (id) => document.getElementById(id);
@@ -144,6 +145,8 @@ function renderDrives() {
 
 async function go(view) {
   S.view = view;
+  S.selected.clear();
+  updateSelection();
   $("search").value = "";
   renderDrives();
   $("main").scrollTop = 0;
@@ -154,6 +157,7 @@ async function go(view) {
 function renderView() {
   const v = $("view");
   v.replaceChildren();
+  v.classList.toggle("selecting", S.selected.size > 0);
   if (S.view.kind === "lugares") return v.append(soon("Lugares", ICON.pin,
     "Aquí aparecerán álbumes automáticos como «Belluno · 12–14 agosto 2025», creados con el GPS de tus fotos y una base de lugares sin conexión."));
   if (S.view.kind === "personas") return v.append(soon("Personas", "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z",
@@ -168,6 +172,7 @@ function renderView() {
         el("h1", {}, vol.label),
         el("span", { class: vol.connected ? "muted" : "approx" }, vol.connected ? vol.mount_root : "Unidad desconectada"),
         vol.connected ? el("button", { class: "btn", onclick: () => safe(() => invoke("rescan_volume", { volumeId: vol.id }).then(() => setScanning(true))) }, "Buscar cambios") : null,
+        el("button", { class: "btn ghost", onclick: () => removeVolume(vol) }, "Quitar del catálogo"),
       ));
     }
   }
@@ -233,7 +238,7 @@ function renderReview(v) {
         el("div", { class: "grow" },
           el("div", {}, el("strong", {}, `${g.locations.length} copias idénticas`), " · ",
             el("span", { class: "muted" }, g.photo.date ? cap(fmtDay.format(parseDate(g.photo.date))) : "")),
-          ...g.locations.map((l) => locBox(l)))));
+          ...g.locations.map((l) => locBox(l, true)))));
     });
   } else {
     if (!R.blurry.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "No hay fotos borrosas."));
@@ -251,12 +256,99 @@ function renderReview(v) {
   }
 }
 
-function locBox(l) {
+function locBox(l, canDeleteCopy) {
   return el("div", { class: "loc" },
     el("div", { class: `state${l.connected ? "" : " off"}` }, l.connected ? l.volume_label : `${l.volume_label} · Unidad desconectada`),
     el("div", { class: "path" }, l.full_path),
-    el("button", { class: "btn small", disabled: !l.connected, onclick: () => safe(() => invoke("reveal", { path: l.full_path })) },
-      icon(ICON.folder), "Abrir ubicación en el Explorador"));
+    el("div", { class: "actions" },
+      el("button", { class: "btn small", disabled: !l.connected, onclick: () => safe(() => invoke("reveal", { path: l.full_path })) },
+        icon(ICON.folder), "Abrir ubicación en el Explorador"),
+      canDeleteCopy ? el("button", { class: "btn small ghost", disabled: !l.connected, onclick: () => deleteFlow([], [l.file_id]) },
+        "Eliminar esta copia") : null));
+}
+
+// ---------- selección ----------
+function toggleSelect(id) {
+  if (S.selected.has(id)) S.selected.delete(id); else S.selected.add(id);
+  updateSelection();
+}
+function clearSelection() {
+  S.selected.clear();
+  updateSelection();
+}
+function updateSelection() {
+  const n = S.selected.size;
+  $("selbar").hidden = n === 0;
+  $("sel-count").textContent = n === 1 ? "1 seleccionada" : `${n} seleccionadas`;
+  $("view").classList.toggle("selecting", n > 0);
+  document.querySelectorAll(".tile[data-id]").forEach((t) =>
+    t.classList.toggle("selected", S.selected.has(Number(t.dataset.id))));
+}
+
+// ---------- girar (solo en el catálogo) ----------
+async function rotate(ids) {
+  await invoke("set_rotation", { photoIds: ids, delta: 90 });
+  await loadPhotos();
+}
+
+// ---------- confirmar ----------
+function confirmDialog(title, paragraphs, okLabel) {
+  return new Promise((resolve) => {
+    $("c-title").textContent = title;
+    $("c-text").replaceChildren(...paragraphs.filter(Boolean).map(([t, cls]) => el("p", { class: cls || false }, t)));
+    $("c-ok").textContent = okLabel;
+    $("confirm").hidden = false;
+    $("c-cancel").focus();
+    const done = (v) => { $("confirm").hidden = true; $("c-ok").onclick = $("c-cancel").onclick = null; document.removeEventListener("keydown", esc, true); resolve(v); };
+    const esc = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(false); } };
+    document.addEventListener("keydown", esc, true);
+    $("c-ok").onclick = () => done(true);
+    $("c-cancel").onclick = () => done(false);
+  });
+}
+
+// ---------- eliminar (Papelera de Windows, siempre con confirmación) ----------
+async function deleteFlow(photoIds, fileIds) {
+  const pv = await invoke("delete_preview", { photoIds, fileIds }).catch((e) => { toast(String(e)); return null; });
+  if (!pv) return false;
+  if (!pv.files) {
+    toast(pv.offline ? "Esas fotos están en una unidad desconectada. Conéctala para poder eliminarlas." : "No hay nada que eliminar.");
+    return false;
+  }
+  const what = fileIds.length && !photoIds.length
+    ? "esta copia"
+    : photoIds.length === 1 ? "esta foto" : `${photoIds.length} fotos`;
+  const paras = [
+    [`Se enviará${pv.files > 1 ? "n" : ""} ${pv.files} archivo${pv.files > 1 ? "s" : ""} a la Papelera de reciclaje. Podrás recuperarlos desde allí.`],
+    photoIds.length && pv.files > photoIds.length ? ["Algunas fotos están guardadas en más de un sitio: se eliminarán todas sus copias."] : null,
+    pv.removable ? [`Atención: ${pv.removable} de ellos están en un pendrive o disco externo. Windows no tiene Papelera ahí, así que se borrarán definitivamente.`, "warn-text"] : null,
+    pv.offline ? [`${pv.offline} copia${pv.offline > 1 ? "s están" : " está"} en una unidad desconectada y no se eliminará${pv.offline > 1 ? "n" : ""} ahora.`] : null,
+  ];
+  const ok = await confirmDialog(`¿Eliminar ${what}?`, paras, pv.removable ? "Eliminar definitivamente" : "Mover a la Papelera");
+  if (!ok) return false;
+  const rep = await invoke("delete_items", { photoIds, fileIds }).catch((e) => { toast(String(e)); return null; });
+  if (!rep) return false;
+  photoIds.forEach((id) => S.selected.delete(id));
+  updateSelection();
+  await loadOverview();
+  await loadPhotos();
+  if (rep.failed.length) toast(`Eliminados ${rep.deleted}. No se pudieron eliminar ${rep.failed.length}: ${rep.failed[0][1]}`, 8000);
+  else toast(rep.deleted === 1 ? "Eliminada." : `Eliminadas ${rep.deleted}.`);
+  return true;
+}
+
+async function removeVolume(vol) {
+  const ok = await confirmDialog(`¿Quitar «${vol.label}» del catálogo?`, [
+    ["App Fotos dejará de mostrar las fotos de esta unidad."],
+    ["No se borra ninguna foto del disco. Puedes volver a añadirla cuando quieras."],
+  ], "Quitar del catálogo");
+  if (!ok) return;
+  await safe(async () => {
+    await invoke("remove_volume", { volumeId: vol.id });
+    await loadOverview();
+    await go({ kind: "fotos" });
+    toast(`«${vol.label}» se ha quitado del catálogo. Sus fotos siguen en el disco.`);
+  });
 }
 
 function bigIcon(path) {
@@ -269,14 +361,24 @@ function soon(title, path, text) {
 }
 
 function tile(p, i) {
-  const ar = p.width && p.height ? p.width / p.height : 1;
-  const t = el("button", {
-    class: "tile",
+  const turned = p.rotation === 90 || p.rotation === 270;
+  let ar = p.width && p.height ? p.width / p.height : 1;
+  if (turned) ar = 1 / ar;
+  const t = el("div", {
+    class: `tile${S.selected.has(p.id) ? " selected" : ""}`,
+    role: "button",
+    tabindex: "0",
+    "data-id": p.id,
     style: `width:calc(var(--row) * ${ar.toFixed(3)});flex-grow:${Math.round(ar * 100)}`,
     title: `${p.name}${p.date_approx ? " · fecha aproximada" : ""}${p.offline ? " · unidad desconectada" : ""}`,
-    onclick: () => openViewer(i),
+    onclick: () => (S.selected.size ? toggleSelect(p.id) : openViewer(i)),
+    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); t.click(); } },
   });
-  if (p.thumb) t.append(el("img", { src: fileSrc(p.thumb), loading: "lazy", alt: p.name }));
+  t.append(el("button", {
+    class: "check", title: "Seleccionar", "aria-label": "Seleccionar",
+    onclick: (e) => { e.stopPropagation(); toggleSelect(p.id); },
+  }, icon("M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z")));
+  if (p.thumb) t.append(el("img", { src: fileSrc(p.thumb), loading: "lazy", alt: p.name, class: p.rotation ? `rot${p.rotation}` : false }));
   else t.append(el("div", { class: "noimg" }, p.kind === "video" ? "Vídeo" : "Sin vista previa", el("br"), p.name));
   const badges = el("div", { class: "badges" });
   if (p.date_approx) badges.append(el("span", { class: "badge", title: "Fecha aproximada" }, "≈ fecha"));
@@ -317,13 +419,13 @@ async function showCurrent() {
   if (path && p.kind === "video") {
     media.append(el("video", { src: fileSrc(path), controls: true, autoplay: true }));
   } else if (path) {
-    const img = el("img", { src: fileSrc(path), alt: p.name });
+    const img = el("img", { src: fileSrc(path), alt: p.name, class: p.rotation ? `rot${p.rotation}` : false });
     // Si el WebView no sabe mostrar el formato (p. ej. HEIC), usamos la miniatura.
     img.onerror = () => { if (p.thumb) img.src = fileSrc(p.thumb); };
     media.append(img);
   } else {
     media.append(el("div", { class: "v-offline" },
-      p.thumb ? el("img", { src: fileSrc(p.thumb), alt: p.name }) : null,
+      p.thumb ? el("img", { src: fileSrc(p.thumb), alt: p.name, class: p.rotation ? `rot${p.rotation}` : false }) : null,
       el("p", {}, "Unidad desconectada"),
       el("div", {}, "Conecta el pendrive o disco para ver la foto a tamaño completo.")));
   }
@@ -349,7 +451,7 @@ async function renderInfo(p) {
   box.replaceChildren();
   const locs = await invoke("locations", { photoId: p.id }).catch(() => []);
   if (locs.length > 1) box.append(el("p", { class: "hint" }, `Esta foto está guardada en ${locs.length} sitios. Se muestra una sola vez.`));
-  for (const l of locs) box.append(locBox(l));
+  for (const l of locs) box.append(locBox(l, locs.length > 1));
 }
 
 async function saveDate(value) {
@@ -362,6 +464,24 @@ async function saveDate(value) {
   S.viewerIndex = j >= 0 ? j : 0;
   await showCurrent();
   toast(value ? "Fecha guardada en el catálogo. La foto original no se ha modificado." : "Se usa de nuevo la fecha original.");
+}
+
+async function viewerRotate() {
+  const p = S.shown[S.viewerIndex];
+  if (!p) return;
+  await rotate([p.id]);
+  const j = S.shown.findIndex((x) => x.id === p.id);
+  if (j >= 0) S.viewerIndex = j;
+  await showCurrent();
+}
+async function viewerDelete() {
+  const p = S.shown[S.viewerIndex];
+  if (!p) return;
+  const idx = S.viewerIndex;
+  if (!(await deleteFlow([p.id], []))) return;
+  if (!S.shown.length) return closeViewer();
+  S.viewerIndex = Math.min(idx, S.shown.length - 1);
+  await showCurrent();
 }
 
 // ---------- añadir y escanear ----------
@@ -480,6 +600,11 @@ document.querySelectorAll(".nav[data-view]").forEach((b) =>
   b.addEventListener("click", () => go({ kind: b.dataset.view })));
 
 $("v-close").addEventListener("click", closeViewer);
+$("sel-clear").addEventListener("click", clearSelection);
+$("sel-rotate").addEventListener("click", () => safe(() => rotate([...S.selected])));
+$("sel-delete").addEventListener("click", () => deleteFlow([...S.selected], []));
+$("v-rotate").addEventListener("click", () => safe(viewerRotate));
+$("v-delete").addEventListener("click", viewerDelete);
 $("v-prev").addEventListener("click", () => step(-1));
 $("v-next").addEventListener("click", () => step(1));
 $("v-info-toggle").addEventListener("click", () => $("viewer").classList.toggle("with-info"));
@@ -491,12 +616,18 @@ $("v-date-save").addEventListener("click", () => {
 $("v-date-reset").addEventListener("click", () => safe(() => saveDate(null)));
 
 document.addEventListener("keydown", (e) => {
+  if (!$("confirm").hidden) return;
   if ($("viewer").hidden) {
     if (e.key === "/" && document.activeElement !== $("search")) { e.preventDefault(); $("search").focus(); }
+    if (e.target.tagName === "INPUT") return;
+    if (e.key === "Escape" && S.selected.size) clearSelection();
+    if (e.key === "Delete" && S.selected.size) deleteFlow([...S.selected], []);
     return;
   }
   if (e.target.tagName === "INPUT") return;
   if (e.key === "Escape") closeViewer();
+  else if (e.key === "Delete") viewerDelete();
+  else if (e.key.toLowerCase() === "r") safe(viewerRotate);
   else if (e.key === "ArrowLeft") step(-1);
   else if (e.key === "ArrowRight") step(1);
   else if (e.key.toLowerCase() === "i") $("viewer").classList.toggle("with-info");

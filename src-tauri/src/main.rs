@@ -66,6 +66,73 @@ fn set_date(state: State<AppState>, photo_id: i64, date: Option<String>) -> CmdR
         .map_err(err)
 }
 
+#[tauri::command]
+fn set_rotation(state: State<AppState>, photo_ids: Vec<i64>, delta: i64) -> CmdResult<()> {
+    let cat = state.catalog.lock().unwrap();
+    let all = cat.timeline(None).map_err(err)?;
+    for id in photo_ids {
+        let cur = all.iter().find(|p| p.id == id).map(|p| p.rotation).unwrap_or(0);
+        cat.set_rotation(id, cur + delta).map_err(err)?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Default)]
+struct DeletePreview {
+    /// Copias que se enviarán a la Papelera.
+    files: usize,
+    /// Copias en pendrives o discos externos (Windows las borra sin Papelera).
+    removable: usize,
+    /// Copias en unidades desconectadas (no se pueden borrar ahora).
+    offline: usize,
+}
+
+#[tauri::command]
+fn delete_preview(state: State<AppState>, photo_ids: Vec<i64>, file_ids: Vec<i64>) -> CmdResult<DeletePreview> {
+    let cat = state.catalog.lock().unwrap();
+    let mut prev = DeletePreview::default();
+    let mut locs = Vec::new();
+    for id in photo_ids {
+        locs.extend(cat.locations(id).map_err(err)?);
+    }
+    for fid in file_ids {
+        locs.extend(cat.location_of_file(fid).map_err(err)?);
+    }
+    for l in &locs {
+        if !l.connected {
+            prev.offline += 1;
+        } else {
+            prev.files += 1;
+            if l.removable {
+                prev.removable += 1;
+            }
+        }
+    }
+    Ok(prev)
+}
+
+/// Envía a la Papelera las fotos elegidas (todas sus copias) o copias sueltas.
+/// Solo se llama después de que el usuario lo confirme en la app.
+#[tauri::command]
+fn delete_items(
+    state: State<AppState>,
+    photo_ids: Vec<i64>,
+    file_ids: Vec<i64>,
+) -> CmdResult<fotos_core::delete::DeleteReport> {
+    let cat = state.catalog.lock().unwrap();
+    let mut rep = fotos_core::delete::trash_photos(&cat, &photo_ids).map_err(err)?;
+    let r2 = fotos_core::delete::trash_files(&cat, &file_ids).map_err(err)?;
+    rep.deleted += r2.deleted;
+    rep.failed.extend(r2.failed);
+    Ok(rep)
+}
+
+/// Deja de mostrar una unidad. No borra ningún archivo.
+#[tauri::command]
+fn remove_volume(state: State<AppState>, volume_id: i64) -> CmdResult<()> {
+    state.catalog.lock().unwrap().remove_volume(volume_id).map_err(err)
+}
+
 #[derive(Serialize)]
 struct DuplicateGroup {
     photo: PhotoRow,
@@ -265,6 +332,10 @@ fn main() {
             original_path,
             review,
             mark_review_ok,
+            set_rotation,
+            delete_preview,
+            delete_items,
+            remove_volume,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar App Fotos");

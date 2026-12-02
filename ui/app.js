@@ -1571,6 +1571,8 @@ function renderTools(v) {
       sp && sp.trash_count ? `${sp.trash_count} fotos · se borran solas a los 30 días` : "Fotos eliminadas en los últimos 30 días", () => go({ kind: "papelera" })) : null,
     card("M12.87 15.07l-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z",
       "Idioma", LANG === "it" ? "Italiano" : "Español", () => safe(chooseLanguage)),
+    isMobile() && window.AppFotosAndroid?.shareApp ? card("M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11A2.99 2.99 0 0 0 21 5a3 3 0 1 0-5.91.7L8.04 9.81A2.99 2.99 0 0 0 3 12a3 3 0 0 0 5.04 2.19l7.12 4.16c-.05.21-.08.43-.08.65A2.92 2.92 0 1 0 18 16.08z",
+      "Compartir la app", "Mándala por WhatsApp para que otros la instalen", () => { window.AppFotosAndroid.shareApp(); toast("Preparando la app para compartir…"); }) : null,
     card("M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z", "Personas", "Agrupar por caras (próximamente)", () => go({ kind: "personas" })),
   ];
   v.append(el("div", { class: "section-head" }, el("h1", {}, "Herramientas")),

@@ -149,6 +149,27 @@ class AppFotosBridge(private val act: MainActivity) {
     act.runOnUiThread { act.startActivity(Intent.createChooser(intent, "Compartir")) }
   }
 
+  /** Comparte la propia app (su .apk instalado) para mandarla por WhatsApp, Drive, etc. */
+  @JavascriptInterface
+  fun shareApp() {
+    Thread {
+      try {
+        val ver = try { act.packageManager.getPackageInfo(act.packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
+        val dir = File(act.cacheDir, "compartir").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val out = File(dir, if (ver.isEmpty()) "AppFotos.apk" else "AppFotos-$ver.apk")
+        File(act.applicationInfo.sourceDir).copyTo(out, overwrite = true)
+        val uri = FileProvider.getUriForFile(act, act.packageName + ".fileprovider", out)
+        val intent = Intent(Intent.ACTION_SEND)
+          .setType("application/vnd.android.package-archive")
+          .putExtra(Intent.EXTRA_STREAM, uri)
+          .putExtra(Intent.EXTRA_TEXT, "Te paso App Fotos. Ábrelo e instálalo (permite «instalar apps desconocidas» si te lo pide).")
+          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        act.runOnUiThread { act.startActivity(Intent.createChooser(intent, "Compartir App Fotos")) }
+      } catch (e: Exception) { }
+    }.start()
+  }
+
   /** Para que la galería del teléfono se entere de fotos movidas o eliminadas. */
   @JavascriptInterface
   fun scanFiles(json: String) {

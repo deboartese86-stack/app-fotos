@@ -17,8 +17,20 @@ jobs:
           node-version: 22
       - name: Pruebas del catálogo en Windows
         run: cargo test -p fotos-core
+      - name: Rehacer el icono del programa
+        # La caché de compilación puede guardar el icono viejo dentro del .exe.
+        run: cargo clean -p app-fotos --release
       - name: Compilar el instalador
         run: npx --yes @tauri-apps/cli@2 build
+      - name: Comprobar el icono del programa
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $exe = Get-ChildItem target/release/*.exe | Where-Object { $_.Name -notmatch 'build' } | Select-Object -First 1
+          $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($exe.FullName)
+          $bmp = $ico.ToBitmap()
+          $c = $bmp.GetPixel([int]($bmp.Width * 0.3), [int]($bmp.Height * 0.3))
+          Write-Host "Icono de $($exe.Name): color R=$($c.R) G=$($c.G) B=$($c.B) A=$($c.A) tamaño $($bmp.Width)"
       - name: Versión
         id: version
         shell: bash

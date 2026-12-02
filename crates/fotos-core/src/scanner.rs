@@ -234,6 +234,14 @@ fn read_and_hash(path: &Path, len: u64) -> std::io::Result<(String, Option<Vec<u
 }
 
 fn is_hidden_or_system(path: &Path) -> bool {
+    // Datos internos de otras apps en Android (las fotos de WhatsApp viven en
+    // Android/media, que sí se mira).
+    let mut it = path.components().map(|c| c.as_os_str().to_string_lossy().into_owned());
+    if let (Some(a), Some(b)) = (it.next(), it.next()) {
+        if a == "Android" && (b == "data" || b == "obb") {
+            return true;
+        }
+    }
     path.components().any(|c| {
         let s = c.as_os_str().to_string_lossy();
         s.starts_with('.')

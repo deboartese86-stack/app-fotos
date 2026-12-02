@@ -19,6 +19,21 @@ const S = {
   places: { albums: [], members: [], suggestions: [] },
   albumOf: new Map(),   // foto -> álbum
   folderSel: new Set(), // "volId|carpeta" marcadas en la vista Carpetas
+  platform: "windows",
+  trash: { own_trash: false, items: [] },
+  trashSel: new Set(),
+};
+const isMobile = () => S.platform === "android";
+// Puente con Android (lo pone MainActivity). En Windows no existe.
+const Android = window.AppFotosAndroid || null;
+function mediaScan(paths) {
+  try { if (Android && paths && paths.length) Android.scanFiles(JSON.stringify(paths)); } catch {}
+}
+const fmtSize = (b) => {
+  if (b == null) return "?";
+  if (b < 1024 * 1024) return `${Math.max(1, Math.round(b / 1024))} KB`;
+  if (b < 1024 ** 3) return `${(b / 1024 ** 2).toFixed(b < 10 * 1024 ** 2 ? 1 : 0)} MB`;
+  return `${(b / 1024 ** 3).toFixed(1)} GB`;
 };
 
 const $ = (id) => document.getElementById(id);
@@ -47,6 +62,10 @@ const ICON = {
   off: "M19 13H5v-2h14v2z",
   play: "M8 5v14l11-7z",
   photo: "M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z",
+  heart: "M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z",
+  phone: "M17 1H7a2 2 0 0 0-2 2v18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3a2 2 0 0 0-2-2zm0 18H7V5h10v14z",
+  sd: "M18 2h-8L4 8v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-6 6h-2V4h2v4zm3 0h-2V4h2v4zm3 0h-2V4h2v4z",
+  restore: "M13 3a9 9 0 0 0-9 9H1l3.9 3.9.1.1L9 12H6a7 7 0 1 1 2.05 4.95l-1.42 1.42A9 9 0 1 0 13 3z",
   folder: "M10 4H4a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z",
 };
 
@@ -92,11 +111,25 @@ async function loadOverview() {
 async function loadPhotos() {
   if (S.view.kind === "revisar") {
     S.review = await invoke("review");
-    S.reviewTab ??= "duplicadas";
-    S.shown = S.reviewTab === "duplicadas" ? S.review.duplicates.map((g) => g.photo) : S.review.blurry;
+    S.space = await invoke("space").catch(() => null);
+    S.reviewTab ??= "espacio";
+    if (S.reviewTab === "capturas" || S.reviewTab === "videos") {
+      const all = await invoke("timeline", { volumeId: null });
+      const ids = new Set(S.reviewTab === "capturas" ? (S.space?.screenshots || []) : (S.space?.report.big_videos || []).map(([id]) => id));
+      S.shown = all.filter((p) => ids.has(p.id));
+      if (S.reviewTab === "videos") S.shown.sort((a, b) => b.size - a.size);
+    } else {
+      S.shown = S.reviewTab === "duplicadas" ? S.review.duplicates.map((g) => g.photo) : S.reviewTab === "borrosas" ? S.review.blurry : [];
+    }
     return renderView();
   }
   const k = S.view.kind;
+  if (k === "papelera") {
+    S.trash = await invoke("trash_list");
+    S.photos = [];
+    S.shown = [];
+    return renderView();
+  }
   if (k === "lugares" || k === "album" || S.sortBy === "lugar") {
     S.places = await invoke("places");
     S.albumOf = new Map(S.places.members.map(([a, p]) => [p, a]));
@@ -115,6 +148,8 @@ async function loadPhotos() {
     S.albumSuggestions = all.filter((p) => sug.has(p.id));
   } else if (k === "carpetas-sel") {
     S.photos = await invoke("timeline_folders", { folders: S.view.folders });
+  } else if (k === "favoritas") {
+    S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => p.favorite);
   } else {
     S.photos = await invoke("timeline", { volumeId: k === "unidad" ? S.view.id : null });
   }
@@ -157,7 +192,7 @@ function renderDrives() {
       title: v.connected ? v.mount_root : "Unidad desconectada",
       onclick: () => go({ kind: "unidad", id: v.id }),
     },
-      icon(v.removable ? ICON.usb : ICON.disk),
+      icon(isMobile() ? (v.removable ? ICON.sd : ICON.phone) : (v.removable ? ICON.usb : ICON.disk)),
       el("span", { class: "grow" },
         el("span", {}, v.label),
         el("span", { class: "sub" }, v.connected ? `${v.photo_count} fotos · ${v.mount_root}` : "Unidad desconectada")),
@@ -189,6 +224,12 @@ function renderView() {
     "Aquí podrás activar la agrupación por caras. Se hará en tu ordenador, sin internet, y las fotos no se duplican: es solo otra forma de verlas."));
 
   if (S.view.kind === "revisar") return renderReview(v);
+  if (S.view.kind === "papelera") return renderTrash(v);
+  if (S.view.kind === "favoritas") {
+    v.append(el("div", { class: "section-head" }, el("h1", {}, "Favoritas")));
+    if (!S.photos.length) return v.append(el("div", { class: "empty" }, bigIcon(ICON.heart), el("h2", {}, "Aún no tienes favoritas"),
+      el("p", {}, "Toca el corazón al ver una foto, o selecciona varias y pulsa «Favorita». Es solo una marca en el catálogo: la foto no se mueve ni se copia.")));
+  }
 
   if (S.view.kind === "unidad") {
     const vol = S.volumes.find((x) => x.id === S.view.id);
@@ -213,8 +254,10 @@ function renderView() {
     return v.append(el("div", { class: "empty" },
       bigIcon(ICON.photo),
       el("h2", {}, "Tus fotos, sin moverlas de su sitio"),
-      el("p", {}, "Elige una carpeta, un pendrive o un disco externo. App Fotos solo lee tus fotos: no las mueve, no las copia y no las cambia."),
-      el("button", { class: "btn primary", onclick: pickFolder }, "Añadir carpeta o unidad"),
+      el("p", {}, isMobile()
+        ? "Elige qué quieres ver: todo el teléfono, la tarjeta SD o carpetas como Cámara o WhatsApp. Las fotos no se mueven ni se copian para verlas."
+        : "Elige una carpeta, un pendrive o un disco externo. App Fotos solo lee tus fotos: no las mueve, no las copia y no las cambia."),
+      el("button", { class: "btn primary", onclick: pickFolder }, isMobile() ? "Elegir fotos del teléfono" : "Añadir carpeta o unidad"),
     ));
   }
   if (!S.shown.length) {
@@ -226,12 +269,12 @@ function renderView() {
   else renderByDate(v);
 }
 
-function sortBar() {
+function sortBar(onlySelectAll = false) {
   const b = (id, label) => el("button", {
     class: `seg${S.sortBy === id ? " on" : ""}`,
     onclick: () => { S.sortBy = id; try { localStorage.setItem("ordenar", id); } catch {} loadPhotos(); },
   }, label);
-  return el("div", { class: "sortbar" }, el("span", { class: "muted" }, "Ordenar por"), b("fecha", "Fecha"), b("lugar", "Lugar"),
+  return el("div", { class: "sortbar" }, ...(onlySelectAll ? [] : [el("span", { class: "muted" }, "Ordenar por"), b("fecha", "Fecha"), b("lugar", "Lugar")]),
     el("span", { class: "grow" }),
     el("button", { class: "btn small", onclick: () => {
       const all = S.shown.map((p) => p.id);
@@ -483,15 +526,33 @@ function renderReview(v) {
   const R = S.review || { duplicates: [], blurry: [] };
   const tab = (id, label, n) => el("button", {
     class: `btn small${S.reviewTab === id ? " primary" : ""}`,
+    "data-tab": id,
     onclick: () => { S.reviewTab = id; loadPhotos(); },
   }, `${label} (${n})`);
+  const sp = S.space?.report;
   v.append(
-    el("div", { class: "section-head" }, el("h1", {}, "Revisar")),
-    el("p", { class: "muted" }, "Aquí tienes las copias repetidas y las fotos que parecen borrosas. Nada se borra solo: si quieres eliminar alguna, selecciónala o usa «Eliminar esta copia», y la app te pedirá confirmación antes de enviarla a la Papelera."),
-    el("div", { style: "display:flex;gap:8px;margin:12px 0 4px" },
+    el("div", { class: "section-head" }, el("h1", {}, "Revisar y liberar espacio")),
+    el("p", { class: "muted" }, "Nada se borra solo. Tú eliges qué eliminar y la app siempre te pide confirmación."),
+    el("div", { class: "tabs" },
+      tab("espacio", "Espacio", sp ? fmtSize(sp.duplicates_bytes + sp.blurry_bytes + sp.screenshots_bytes) : "–"),
       tab("duplicadas", "Duplicadas", R.duplicates.length),
-      tab("borrosas", "Borrosas", R.blurry.length)),
+      tab("borrosas", "Borrosas", R.blurry.length),
+      tab("capturas", "Capturas de pantalla", sp ? sp.screenshots_count : 0),
+      tab("videos", "Vídeos grandes", sp ? sp.big_videos.length : 0)),
   );
+  if (S.reviewTab === "espacio") return renderSpace(v);
+  if (S.reviewTab === "capturas" || S.reviewTab === "videos") {
+    const isCap = S.reviewTab === "capturas";
+    v.append(el("p", { class: "hint" }, isCap
+      ? "Muchas capturas son útiles, así que nunca se borran solas. Toca las que ya no necesites para seleccionarlas y pulsa «Eliminar»."
+      : "Vídeos de más de 100 MB, del más grande al más pequeño. Selecciona los que quieras eliminar o mover a otra unidad."));
+    if (!S.shown.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, isCap ? "No hay capturas de pantalla." : "No hay vídeos grandes."));
+    v.classList.add("selecting");
+    v.append(sortBar(true));
+    const grid = el("div", { class: "grid" });
+    S.shown.forEach((p, i) => grid.append(el("div", { class: "blur-item" }, tile(p, i), el("span", { class: "muted small" }, fmtSize(p.size)))));
+    return v.append(grid);
+  }
   if (S.reviewTab === "duplicadas") {
     if (!R.duplicates.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "No hay fotos repetidas."));
     R.duplicates.forEach((g, i) => {
@@ -523,7 +584,7 @@ function locBox(l, canDeleteCopy) {
     el("div", { class: `state${l.connected ? "" : " off"}` }, l.connected ? l.volume_label : `${l.volume_label} · Unidad desconectada`),
     el("div", { class: "path" }, l.full_path),
     el("div", { class: "actions" },
-      el("button", { class: "btn small", disabled: !l.connected, onclick: () => safe(() => invoke("reveal", { path: l.full_path })) },
+      isMobile() ? null : el("button", { class: "btn small", disabled: !l.connected, onclick: () => safe(() => invoke("reveal", { path: l.full_path })) },
         icon(ICON.folder), "Abrir ubicación en el Explorador"),
       canDeleteCopy ? el("button", { class: "btn small ghost", disabled: !l.connected, onclick: () => deleteFlow([], [l.file_id]) },
         "Eliminar esta copia") : null));
@@ -592,15 +653,20 @@ async function deleteFlow(photoIds, fileIds, photoCount) {
   const what = fileIds.length && !photoIds.length && !photoCount
     ? "esta copia"
     : n === 1 ? "esta foto" : `${n} fotos`;
+  const mob = isMobile();
   const paras = [
-    [`Se enviará${pv.files > 1 ? "n" : ""} ${pv.files} archivo${pv.files > 1 ? "s" : ""} a la Papelera de reciclaje. Podrás recuperarlos desde allí.`],
+    mob
+      ? [`Se moverá${pv.files > 1 ? "n" : ""} ${pv.files} archivo${pv.files > 1 ? "s" : ""} a la Papelera de App Fotos. Podrás recuperarlos durante 30 días; después se borran solos.`]
+      : [`Se enviará${pv.files > 1 ? "n" : ""} ${pv.files} archivo${pv.files > 1 ? "s" : ""} a la Papelera de reciclaje. Podrás recuperarlos desde allí.`],
     photoIds.length && pv.files > photoIds.length ? ["Algunas fotos están guardadas en más de un sitio: se eliminarán todas sus copias."] : null,
-    pv.removable ? [`Atención: ${pv.removable} de ellos están en un pendrive o disco externo. Windows no tiene Papelera ahí, así que se borrarán definitivamente.`, "warn-text"] : null,
+    pv.removable && !mob ? [`Atención: ${pv.removable} de ellos están en un pendrive o disco externo. Windows no tiene Papelera ahí, así que se borrarán definitivamente.`, "warn-text"] : null,
     pv.offline ? [`${pv.offline} copia${pv.offline > 1 ? "s están" : " está"} en una unidad desconectada y no se eliminará${pv.offline > 1 ? "n" : ""} ahora.`] : null,
   ];
-  const ok = await confirmDialog(`¿Eliminar ${what}?`, paras, pv.removable ? "Eliminar definitivamente" : "Mover a la Papelera");
+  const ok = await confirmDialog(`¿Eliminar ${what}?`, paras, pv.removable && !mob ? "Eliminar definitivamente" : "Mover a la Papelera");
   if (!ok) return false;
+  const before = mob ? await pathsOf(photoIds, fileIds) : [];
   const rep = await invoke("delete_items", { photoIds, fileIds }).catch((e) => { toast(String(e)); return null; });
+  mediaScan(before);
   if (!rep) return false;
   S.selected.clear();
   updateSelection();
@@ -659,6 +725,7 @@ function tile(p, i) {
   if (p.offline) badges.append(el("span", { class: "badge", title: "Unidad desconectada" }, icon(ICON.off), "desconectada"));
   if (badges.childNodes.length) t.append(badges);
   if (p.kind === "video") t.append(el("span", { class: "badge play" }, icon(ICON.play)));
+  if (p.favorite) t.append(el("span", { class: "fav-mark", title: "Favorita" }, icon(ICON.heart)));
   return t;
 }
 
@@ -686,6 +753,7 @@ async function showCurrent() {
   $("v-prev").disabled = S.viewerIndex === 0;
   $("v-next").disabled = S.viewerIndex === S.shown.length - 1;
   $("v-title").textContent = `${p.name}  ·  ${S.viewerIndex + 1} de ${S.shown.length}`;
+  $("v-fav").classList.toggle("on", !!p.favorite);
 
   const media = $("v-media");
   media.replaceChildren();
@@ -758,8 +826,193 @@ async function viewerDelete() {
   await showCurrent();
 }
 
+async function pathsOf(photoIds, fileIds = []) {
+  const out = [];
+  for (const id of photoIds) {
+    const locs = await invoke("locations", { photoId: id }).catch(() => []);
+    out.push(...locs.filter((l) => l.connected).map((l) => l.full_path));
+  }
+  // Para copias sueltas basta con la ruta que ya muestra el visor/Revisar.
+  for (const fid of fileIds) {
+    const all = [...(S.review?.duplicates || []).flatMap((g) => g.locations)];
+    const l = all.find((x) => x.file_id === fid);
+    if (l) out.push(l.full_path);
+  }
+  return out;
+}
+
+// ---------- favoritas (solo una marca en el catálogo) ----------
+async function setFavorite(ids, fav) {
+  await invoke("set_favorite", { photoIds: ids, favorite: fav });
+  await loadPhotos();
+}
+async function selectionFavorite() {
+  const ids = [...S.selected];
+  const all = new Map(S.photos.map((p) => [p.id, p]));
+  const allFav = ids.every((id) => all.get(id)?.favorite);
+  await setFavorite(ids, !allFav);
+  toast(allFav ? "Quitadas de favoritas." : (ids.length === 1 ? "Añadida a favoritas." : `${ids.length} fotos añadidas a favoritas.`));
+  clearSelection();
+}
+async function viewerFavorite() {
+  const p = S.shown[S.viewerIndex];
+  if (!p) return;
+  await setFavorite([p.id], !p.favorite);
+  if (S.view.kind === "favoritas" && p.favorite) {
+    if (!S.shown.length) return closeViewer();
+    S.viewerIndex = Math.min(S.viewerIndex, S.shown.length - 1);
+  } else {
+    const j = S.shown.findIndex((x) => x.id === p.id);
+    if (j >= 0) S.viewerIndex = j;
+  }
+  await showCurrent();
+}
+
+// ---------- compartir (solo en el móvil) ----------
+async function share(photoIds) {
+  if (!Android) return;
+  const paths = [];
+  for (const id of photoIds) {
+    const p = await invoke("original_path", { photoId: id }).catch(() => null);
+    if (p) paths.push(p);
+  }
+  if (!paths.length) return toast("No se encuentra el archivo.");
+  try { Android.share(JSON.stringify(paths)); } catch (e) { toast(String(e)); }
+}
+
+// ---------- mover a otra unidad (p. ej. memoria interna ↔ tarjeta SD) ----------
+async function moveFlow(photoIds, fileIds = []) {
+  await loadOverview();
+  const dests = S.volumes.filter((v) => v.connected);
+  if (dests.length < 2) {
+    return toast(isMobile() ? "No se ha encontrado la tarjeta SD. Métela en el teléfono para poder mover fotos." : "Conecta otra unidad (pendrive o disco) para poder mover fotos.", 6000);
+  }
+  const dest = await choose("¿A dónde quieres moverlas?", dests.map((v) => ({
+    icon: v.removable ? (isMobile() ? ICON.sd : ICON.usb) : (isMobile() ? ICON.phone : ICON.disk),
+    label: v.label, sub: v.mount_root, value: v,
+  })));
+  if (!dest) return;
+  const plan = await invoke("move_plan", { photoIds, fileIds, destVolume: dest.id }).catch((e) => { toast(String(e)); return null; });
+  if (!plan) return;
+  if (!plan.files) {
+    return toast(plan.already_there ? `Ya están en «${dest.label}».` : "Esas fotos están en una unidad desconectada.");
+  }
+  const paras = [
+    [`Se moverán ${plan.files} archivo${plan.files > 1 ? "s" : ""} (${fmtSize(plan.bytes)}) a «${dest.label}», en carpetas con el mismo nombre que ahora.`],
+    ["Cada foto se copia, se comprueba que la copia es idéntica y solo entonces se quita del sitio original. Si algo falla, el original se queda donde estaba."],
+    plan.already_there ? [`${plan.already_there} ya están en «${dest.label}» y no se tocan.`] : null,
+    plan.offline ? [`${plan.offline} están en una unidad desconectada y no se moverán ahora.`] : null,
+    plan.dest_free != null ? [`Espacio libre en «${dest.label}»: ${fmtSize(plan.dest_free)}.`, plan.fits ? "hint" : "warn-text"] : null,
+    plan.fits ? null : ["No hay espacio suficiente. Elige menos fotos o libera espacio primero.", "warn-text"],
+  ];
+  if (!plan.fits) return confirmDialog("No cabe", paras, "Entendido", null, false);
+  const ok = await confirmDialog(`¿Mover ${plan.files} archivo${plan.files > 1 ? "s" : ""}?`, paras, "Mover", null, false);
+  if (!ok) return;
+  await safe(async () => {
+    await invoke("move_start", { photoIds, fileIds, destVolume: dest.id });
+    $("scanbar").hidden = false;
+    $("scan-title").textContent = "Moviendo fotos…";
+    $("scan-detail").textContent = "No saques la tarjeta ni desconectes la unidad.";
+    $("scan-fill").style.width = "0";
+    $("btn-cancel").disabled = false;
+    $("btn-add").disabled = true;
+    clearSelection();
+  });
+}
+
+/// Lista de opciones grandes (para el móvil y para elegir destino).
+function choose(title, items, hint) {
+  return new Promise((resolve) => {
+    let picked = null;
+    const list = el("div", { class: "choices" }, ...items.map((it) => el("button", {
+      class: `choice${it.indent ? " indent" : ""}`,
+      onclick: () => { picked = it.value; $("c-cancel").click(); },
+    }, icon(it.icon || ICON.folder), el("span", { class: "grow" }, el("span", {}, it.label), it.sub ? el("span", { class: "sub" }, it.sub) : null))));
+    confirmDialog(title, hint ? [[hint, "hint"]] : [], "", list, false).then(() => resolve(picked));
+    $("c-ok").hidden = true;
+    const restore = () => { $("c-ok").hidden = false; };
+    const obs = new MutationObserver(() => { if ($("confirm").hidden) { restore(); obs.disconnect(); } });
+    obs.observe($("confirm"), { attributes: true });
+  });
+}
+
+// ---------- papelera de la app (móvil): 30 días ----------
+function renderTrash(v) {
+  const items = S.trash.items;
+  const sel = S.trashSel;
+  v.append(el("div", { class: "section-head" }, el("h1", {}, "Papelera"),
+    items.length ? el("button", { class: "btn ghost", onclick: emptyTrash }, "Vaciar papelera") : null));
+  v.append(el("p", { class: "muted" }, "Las fotos que eliminas se quedan aquí 30 días por si te arrepientes. Después se borran solas."));
+  if (!items.length) return v.append(el("div", { class: "empty" }, bigIcon("M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"), el("h2", {}, "La papelera está vacía")));
+  if (sel.size) {
+    v.append(el("div", { class: "sortbar" },
+      el("strong", {}, `${sel.size} seleccionada${sel.size > 1 ? "s" : ""}`), el("span", { class: "grow" }),
+      el("button", { class: "btn primary", onclick: () => restoreTrash([...sel]) }, icon(ICON.restore), "Restaurar"),
+      el("button", { class: "btn danger", onclick: () => purgeTrash([...sel]) }, "Borrar ya")));
+  } else {
+    v.append(el("div", { class: "sortbar" }, el("span", { class: "muted" }, "Toca las fotos para elegir cuáles restaurar."), el("span", { class: "grow" }),
+      el("button", { class: "btn small", onclick: () => { items.forEach((x) => sel.add(x.file_id)); renderView(); } }, `Seleccionar todo (${items.length})`)));
+  }
+  const grid = el("div", { class: "grid selecting" });
+  for (const it of items) {
+    const p = it.photo || { id: -it.file_id, name: it.name, kind: "image", rotation: 0 };
+    const t = tile({ ...p, name: it.name, favorite: false, date_approx: false, offline: false }, -1);
+    t.dataset.id = "";
+    t.classList.toggle("selected", sel.has(it.file_id));
+    t.onclick = () => { sel.has(it.file_id) ? sel.delete(it.file_id) : sel.add(it.file_id); renderView(); };
+    t.querySelector(".check").onclick = (e) => { e.stopPropagation(); t.onclick(); };
+    t.append(el("span", { class: "badges" }, el("span", { class: "badge" }, it.days_left === 1 ? "1 día" : `${it.days_left} días`)));
+    grid.append(t);
+  }
+  v.append(grid);
+}
+async function restoreTrash(ids) {
+  const r = await invoke("trash_restore", { fileIds: ids }).catch((e) => { toast(String(e)); return null; });
+  if (!r) return;
+  mediaScan(r.paths);
+  S.trashSel.clear();
+  await loadPhotos();
+  toast(r.failed.length ? `Restauradas ${r.done}. Fallaron ${r.failed.length}: ${r.failed[0]}` : (r.done === 1 ? "Restaurada en su carpeta original." : `${r.done} fotos restauradas en su carpeta original.`), 6000);
+}
+async function purgeTrash(ids) {
+  const n = ids ? ids.length : S.trash.items.length;
+  const ok = await confirmDialog(`¿Eliminar para siempre ${n === 1 ? "esta foto" : `${n} fotos`}?`,
+    [["No se podrán recuperar."]], "Eliminar para siempre");
+  if (!ok) return;
+  await safe(async () => {
+    await invoke("trash_purge", { fileIds: ids });
+    S.trashSel.clear();
+    await loadPhotos();
+    toast("Eliminadas definitivamente.");
+  });
+}
+const emptyTrash = () => purgeTrash(null);
+
+// ---------- liberar espacio ----------
+function renderSpace(v) {
+  const sp = S.space;
+  if (!sp) return v.append(el("p", { class: "muted" }, "No se pudo calcular."));
+  const r = sp.report;
+  const card = (title, size, text, tabId) => el("button", { class: "space-card", onclick: () => { S.reviewTab = tabId; loadPhotos(); } },
+    el("div", { class: "size" }, fmtSize(size)), el("strong", {}, title), el("span", { class: "muted" }, text));
+  v.append(el("div", { class: "space-free" }, ...sp.free.map(([label, free]) =>
+    el("div", {}, el("strong", {}, label), el("span", { class: "muted" }, free != null ? ` · ${fmtSize(free)} libres` : "")))));
+  v.append(el("div", { class: "space-cards" },
+    card("Copias repetidas", r.duplicates_bytes, `${r.duplicates_files} copias de fotos que ya tienes en otro sitio`, "duplicadas"),
+    card("Fotos borrosas", r.blurry_bytes, `${r.blurry_count} fotos que parecen movidas o desenfocadas`, "borrosas"),
+    card("Capturas de pantalla", r.screenshots_bytes, `${r.screenshots_count} capturas. Tú eliges cuáles borrar`, "capturas"),
+    card("Vídeos grandes", r.big_videos.reduce((a, [, b]) => a + b, 0), `${r.big_videos.length} vídeos de más de 100 MB`, "videos"),
+    isMobile() && r.trash_count ? el("button", { class: "space-card", onclick: () => go({ kind: "papelera" }) },
+      el("div", { class: "size" }, fmtSize(r.trash_bytes)), el("strong", {}, "Papelera"), el("span", { class: "muted" }, `${r.trash_count} fotos esperando a borrarse`)) : null,
+  ));
+  if (S.volumes.filter((x) => x.connected).length > 1 && isMobile()) {
+    v.append(el("p", { class: "hint" }, "Consejo: si la memoria interna está llena, selecciona fotos y usa «Mover a…» para pasarlas a la tarjeta SD."));
+  }
+}
+
 // ---------- añadir y escanear ----------
 async function pickFolder() {
+  if (isMobile()) return pickMobile();
   const path = await invoke("plugin:dialog|open", {
     options: { directory: true, multiple: false, title: "Elige una carpeta, un pendrive o un disco" },
   }).catch(() => null);
@@ -769,6 +1022,48 @@ async function pickFolder() {
     setScanning(true);
   });
 }
+
+async function pickMobile() {
+  if (Android && Android.hasAllFilesAccess && !Android.hasAllFilesAccess()) {
+    const ok = await confirmDialog("Permiso para ver tus fotos", [
+      ["App Fotos necesita «Acceso a todos los archivos» para ver las fotos de la memoria interna y de la tarjeta SD, y para poder moverlas."],
+      ["Se abrirá Ajustes: activa el interruptor y vuelve a la app."],
+    ], "Abrir Ajustes", null, false);
+    if (ok) Android.requestAllFilesAccess();
+    return;
+  }
+  const roots = await invoke("storage_roots").catch(() => []);
+  const items = [];
+  for (const r of roots) {
+    items.push({ icon: r.removable ? ICON.sd : ICON.phone, label: `Todo: ${r.label}`, sub: "Todas las fotos y vídeos", value: r.path });
+    for (const [label, path] of r.common) items.push({ icon: ICON.folder, label, sub: r.label, value: path, indent: true });
+  }
+  const path = await choose("¿Qué fotos quieres ver?", items, "Puedes añadir más después. Las fotos no se mueven ni se copian.");
+  if (!path) return;
+  await safe(async () => {
+    await invoke("add_folder", { path });
+    setScanning(true);
+  });
+}
+
+listen("move-progress", (e) => {
+  const p = e.payload;
+  $("scan-title").textContent = p.total ? `Moviendo ${Math.min(p.done + 1, p.total)} de ${p.total}` : "Moviendo…";
+  $("scan-detail").textContent = p.current || "";
+  $("scan-fill").style.width = p.total ? `${(100 * p.done) / p.total}%` : "0";
+});
+listen("move-done", async (e) => {
+  const { report, error } = e.payload;
+  setScanning(false);
+  await loadOverview();
+  await loadPhotos();
+  if (error) return toast(`No se pudo mover: ${error}`, 8000);
+  mediaScan(report.changed_paths);
+  const parts = [`${report.moved + report.merged} movidas`];
+  if (report.merged) parts.push(`${report.merged} ya estaban allí (se quitó la copia repetida)`);
+  if (report.failed.length) parts.push(`${report.failed.length} no se pudieron mover y siguen en su sitio`);
+  toast(`${report.cancelled ? "Cancelado" : "Listo"}: ${parts.join(", ")}.`, 8000);
+});
 
 function setScanning(on) {
   $("scanbar").hidden = !on;
@@ -876,6 +1171,11 @@ document.querySelectorAll(".nav[data-view]").forEach((b) =>
 $("v-close").addEventListener("click", closeViewer);
 $("sel-clear").addEventListener("click", clearSelection);
 $("sel-rotate").addEventListener("click", () => safe(() => rotate([...S.selected])));
+$("sel-fav").addEventListener("click", () => safe(selectionFavorite));
+$("sel-share").addEventListener("click", () => safe(() => share([...S.selected])));
+$("sel-move").addEventListener("click", () => safe(() => moveFlow([...S.selected])));
+$("v-fav").addEventListener("click", () => safe(viewerFavorite));
+$("v-share").addEventListener("click", () => { const p = S.shown[S.viewerIndex]; if (p) safe(() => share([p.id])); });
 $("sel-delete").addEventListener("click", () => deleteSmart([...S.selected]));
 $("v-rotate").addEventListener("click", () => safe(viewerRotate));
 $("v-delete").addEventListener("click", viewerDelete);
@@ -902,6 +1202,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeViewer();
   else if (e.key === "Delete") viewerDelete();
   else if (e.key.toLowerCase() === "r") safe(viewerRotate);
+  else if (e.key.toLowerCase() === "f") safe(viewerFavorite);
   else if (e.key === "ArrowLeft") step(-1);
   else if (e.key === "ArrowRight") step(1);
   else if (e.key.toLowerCase() === "i") $("viewer").classList.toggle("with-info");
@@ -909,7 +1210,14 @@ document.addEventListener("keydown", (e) => {
 
 // ---------- inicio ----------
 (async () => {
-  invoke("plugin:app|version").then((v) => { if (v) $("version").textContent = `Versión ${v}`; }).catch(() => {});
+  invoke("version").then((v) => { if (v) $("version").textContent = `Versión ${v}`; }).catch(() => {});
+  S.platform = await invoke("platform").catch(() => "windows");
+  document.body.classList.toggle("mobile", isMobile());
+  if (isMobile()) {
+    $("search").placeholder = "Buscar: 2025, agosto, Roma…";
+    // Al volver de Ajustes (permiso), recargar.
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) safe(loadOverview); });
+  }
   await safe(loadOverview);
   await safe(loadPhotos);
   await checkDrives();

@@ -34,6 +34,8 @@ pub struct MoveReport {
     pub merged: usize,
     pub failed: Vec<(String, String)>,
     pub cancelled: bool,
+    /// Rutas que han cambiado (origen y destino), para avisar a la galería del móvil.
+    pub changed_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +105,8 @@ pub fn move_files(
         on_progress(&MoveProgress { done: i, total, current: it.rel.clone() });
         match move_one(it, &dest_root) {
             Ok((final_rel, merged)) => {
+                rep.changed_paths.push(it.src.to_string_lossy().into_owned());
+                rep.changed_paths.push(crate::paths::from_rel(&dest_root, &final_rel).to_string_lossy().into_owned());
                 if merged {
                     cat.mark_file_deleted(it.file_id)?;
                     rep.merged += 1;

@@ -14,6 +14,7 @@ pub mod metadata;
 pub mod moving;
 pub mod paths;
 pub mod places;
+pub mod private;
 pub mod scanner;
 pub mod space;
 pub mod thumbs;

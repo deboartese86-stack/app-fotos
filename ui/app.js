@@ -65,6 +65,7 @@ const ICON = {
   heart: "M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z",
   phone: "M17 1H7a2 2 0 0 0-2 2v18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3a2 2 0 0 0-2-2zm0 18H7V5h10v14z",
   sd: "M18 2h-8L4 8v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-6 6h-2V4h2v4zm3 0h-2V4h2v4zm3 0h-2V4h2v4z",
+  lock: "M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zm-6 9a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm3.1-9H8.9V6a3.1 3.1 0 0 1 6.2 0v2z",
   restore: "M13 3a9 9 0 0 0-9 9H1l3.9 3.9.1.1L9 12H6a7 7 0 1 1 2.05 4.95l-1.42 1.42A9 9 0 1 0 13 3z",
   folder: "M10 4H4a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z",
 };
@@ -124,6 +125,11 @@ async function loadPhotos() {
     return renderView();
   }
   const k = S.view.kind;
+  if (k === "privada") {
+    S.priv = await invoke("private_status");
+    S.photos = S.priv.open ? await invoke("private_timeline") : [];
+    return applySearch();
+  }
   if (k === "papelera") {
     S.trash = await invoke("trash_list");
     S.photos = [];
@@ -206,6 +212,7 @@ function renderDrives() {
 }
 
 async function go(view) {
+  if (S.view.kind === "privada" && view.kind !== "privada") invoke("private_lock").catch(() => {});
   S.view = view;
   S.selected.clear();
   updateSelection();
@@ -228,6 +235,22 @@ function renderView() {
 
   if (S.view.kind === "revisar") return renderReview(v);
   if (S.view.kind === "papelera") return renderTrash(v);
+  if (S.view.kind === "privada") {
+    const st = S.priv || {};
+    if (!st.open) {
+      return v.append(el("div", { class: "empty" }, bigIcon(ICON.lock),
+        el("h2", {}, "Carpeta privada"),
+        el("p", {}, st.has_pin
+          ? "Escribe tu PIN para ver las fotos privadas."
+          : "Guarda aquí las fotos que no quieres que se vean al enseñar la app. Primero crea un PIN de al menos 4 números."),
+        el("button", { class: "btn primary", onclick: st.has_pin ? unlockPrivate : createPin }, st.has_pin ? "Abrir con PIN" : "Crear PIN")));
+    }
+    v.append(el("div", { class: "section-head" }, el("h1", {}, "Carpeta privada"),
+      el("button", { class: "btn", onclick: () => safe(async () => { await invoke("private_lock"); await loadPhotos(); }) }, icon(ICON.lock), "Cerrar"),
+      el("button", { class: "btn ghost", onclick: changePin }, "Cambiar PIN")));
+    v.append(el("p", { class: "hint" }, "Estas fotos no aparecen en ninguna otra parte de App Fotos. Siguen en su carpeta de siempre (no se mueven)."));
+    if (!S.photos.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "Aún no hay fotos. Selecciona fotos en cualquier vista y pulsa «Privada»."));
+  }
   if (S.view.kind === "favoritas") {
     v.append(el("div", { class: "section-head" }, el("h1", {}, "Favoritas")));
     if (!S.photos.length) return v.append(el("div", { class: "empty" }, bigIcon(ICON.heart), el("h2", {}, "Aún no tienes favoritas"),
@@ -659,6 +682,7 @@ function updateSelection() {
   const n = S.selected.size;
   $("selbar").hidden = n === 0;
   $("sel-count").textContent = n === 1 ? "1 seleccionada" : `${n} seleccionadas`;
+  $("sel-private").querySelector(".lbl").textContent = S.view.kind === "privada" ? "Sacar de privada" : "Privada";
   $("view").classList.toggle("selecting", n > 0);
   document.querySelectorAll(".tile[data-id]").forEach((t) =>
     t.classList.toggle("selected", S.selected.has(Number(t.dataset.id))));
@@ -957,6 +981,54 @@ function grabFrame(src) {
     };
     v.src = src;
   });
+}
+
+// ---------- carpeta privada (con PIN) ----------
+function pinInput() {
+  const i = el("input", { class: "input pin", type: "password", inputmode: "numeric", autocomplete: "off", maxlength: "12" });
+  setTimeout(() => i.focus(), 0);
+  i.addEventListener("keydown", (e) => { if (e.key === "Enter") $("c-ok").click(); });
+  return i;
+}
+async function askPin(title, hint) {
+  const i = pinInput();
+  const ok = await confirmDialog(title, hint ? [[hint, "hint"]] : [], "Aceptar", i, false);
+  return ok ? i.value.trim() : null;
+}
+async function createPin() {
+  const a = await askPin("Crea un PIN", "Al menos 4 números. Si lo olvidas, no podrás abrir la carpeta privada.");
+  if (a == null) return false;
+  const b = await askPin("Repite el PIN");
+  if (b == null) return false;
+  if (a !== b) { toast("Los PIN no coinciden."); return false; }
+  const ok = await invoke("private_set_pin", { current: null, pin: a }).then(() => true).catch((e) => { toast(String(e)); return false; });
+  if (ok) { toast("PIN creado."); if (S.view.kind === "privada") await loadPhotos(); }
+  return ok;
+}
+async function unlockPrivate() {
+  const pin = await askPin("Carpeta privada", "Escribe tu PIN.");
+  if (pin == null) return false;
+  const ok = await invoke("private_unlock", { pin }).catch(() => false);
+  if (!ok) { toast("PIN incorrecto."); return false; }
+  if (S.view.kind === "privada") await loadPhotos();
+  return true;
+}
+async function changePin() {
+  const cur = await askPin("PIN actual");
+  if (cur == null) return;
+  const a = await askPin("Nuevo PIN", "Al menos 4 números.");
+  if (a == null) return;
+  await safe(async () => { await invoke("private_set_pin", { current: cur, pin: a }); toast("PIN cambiado."); });
+}
+async function selectionPrivate() {
+  const ids = [...S.selected];
+  const st = await invoke("private_status");
+  if (!st.has_pin && !(await createPin())) return;
+  const out = S.view.kind === "privada";
+  await invoke("set_private", { photoIds: ids, private: !out });
+  clearSelection();
+  await loadPhotos();
+  toast(out ? "Sacadas de la carpeta privada." : (ids.length === 1 ? "Foto guardada en la carpeta privada." : `${ids.length} fotos guardadas en la carpeta privada.`));
 }
 
 // ---------- favoritas (solo una marca en el catálogo) ----------
@@ -1291,6 +1363,7 @@ $("v-media").addEventListener("click", () => { if (slideTimer) closeViewer(); })
 $("sel-clear").addEventListener("click", clearSelection);
 $("sel-rotate").addEventListener("click", () => safe(() => rotate([...S.selected])));
 $("sel-fav").addEventListener("click", () => safe(selectionFavorite));
+$("sel-private").addEventListener("click", () => safe(selectionPrivate));
 $("sel-share").addEventListener("click", () => safe(() => share([...S.selected])));
 $("sel-move").addEventListener("click", () => safe(() => moveFlow([...S.selected])));
 $("v-fav").addEventListener("click", () => safe(viewerFavorite));

@@ -15,6 +15,8 @@ struct AppState {
     volumes: Arc<SystemVolumes>,
     scanning: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
+    /// Carpeta privada abierta (se cierra al salir de la app o con «Cerrar»).
+    private_open: AtomicBool,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -578,6 +580,64 @@ fn save_video_thumb(state: State<AppState>, photo_id: i64, jpeg: Vec<u8>, width:
     Ok(p)
 }
 
+// ---------- carpeta privada ----------
+
+#[derive(Serialize)]
+struct PrivateStatus {
+    has_pin: bool,
+    open: bool,
+}
+
+#[tauri::command]
+fn private_status(state: State<AppState>) -> CmdResult<PrivateStatus> {
+    Ok(PrivateStatus {
+        has_pin: fotos_core::private::has_pin(&state.catalog.lock().unwrap()).map_err(err)?,
+        open: state.private_open.load(Ordering::SeqCst),
+    })
+}
+
+#[tauri::command]
+fn private_set_pin(state: State<AppState>, current: Option<String>, pin: String) -> CmdResult<()> {
+    fotos_core::private::set_pin(&state.catalog.lock().unwrap(), current.as_deref(), &pin)?;
+    state.private_open.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+fn private_unlock(state: State<AppState>, pin: String) -> CmdResult<bool> {
+    let ok = fotos_core::private::check_pin(&state.catalog.lock().unwrap(), &pin).map_err(err)?;
+    if ok {
+        state.private_open.store(true, Ordering::SeqCst);
+    }
+    Ok(ok)
+}
+
+#[tauri::command]
+fn private_lock(state: State<AppState>) {
+    state.private_open.store(false, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn private_timeline(state: State<AppState>) -> CmdResult<Vec<PhotoRow>> {
+    if !state.private_open.load(Ordering::SeqCst) {
+        return Err("La carpeta privada está cerrada.".into());
+    }
+    state.catalog.lock().unwrap().private_timeline().map_err(err)
+}
+
+/// Mete o saca fotos de la carpeta privada (solo cambia el catálogo).
+#[tauri::command]
+fn set_private(state: State<AppState>, photo_ids: Vec<i64>, private: bool) -> CmdResult<()> {
+    let cat = state.catalog.lock().unwrap();
+    if !fotos_core::private::has_pin(&cat).map_err(err)? {
+        return Err("Primero crea un PIN para la carpeta privada.".into());
+    }
+    if !private && !state.private_open.load(Ordering::SeqCst) {
+        return Err("La carpeta privada está cerrada.".into());
+    }
+    cat.set_private(&photo_ids, private).map_err(err)
+}
+
 #[tauri::command]
 fn version(app: AppHandle) -> String {
     app.package_info().version.to_string()
@@ -605,6 +665,7 @@ pub fn run() {
                 volumes: Arc::new(SystemVolumes),
                 scanning: Arc::new(AtomicBool::new(false)),
                 cancel: Arc::new(AtomicBool::new(false)),
+                private_open: AtomicBool::new(false),
             });
             Ok(())
         })
@@ -644,6 +705,12 @@ pub fn run() {
             move_start,
             version,
             save_video_thumb,
+            private_status,
+            private_set_pin,
+            private_unlock,
+            private_lock,
+            private_timeline,
+            set_private,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar App Fotos");

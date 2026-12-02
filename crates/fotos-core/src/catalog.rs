@@ -180,7 +180,8 @@ CREATE TABLE IF NOT EXISTS photos (
     place_region  TEXT,
     place_cc      TEXT,
     place_checked INTEGER NOT NULL DEFAULT 0,
-    favorite      INTEGER NOT NULL DEFAULT 0
+    favorite      INTEGER NOT NULL DEFAULT 0,
+    private       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS photos_date ON photos (COALESCE(user_taken_at, taken_at));
 
@@ -501,7 +502,17 @@ impl Catalog {
 
     /// Todas las fotos visibles (con al menos una ubicación existente),
     /// de la más reciente a la más antigua.
+    /// Todas las fotos visibles (sin las de la carpeta privada).
     pub fn timeline(&self, volume_id: Option<i64>) -> Result<Vec<PhotoRow>> {
+        self.timeline_ex(volume_id, false)
+    }
+
+    /// Solo las fotos de la carpeta privada.
+    pub fn private_timeline(&self) -> Result<Vec<PhotoRow>> {
+        self.timeline_ex(None, true)
+    }
+
+    fn timeline_ex(&self, volume_id: Option<i64>, private: bool) -> Result<Vec<PhotoRow>> {
         let mut st = self.conn.prepare(
             "SELECT p.id, p.hash, p.kind, COALESCE(p.user_taken_at, p.taken_at),
                     CASE WHEN p.user_taken_at IS NOT NULL THEN 'manual' ELSE p.date_source END,
@@ -514,9 +525,10 @@ impl Catalog {
              FROM photos p
              WHERE EXISTS (SELECT 1 FROM files f WHERE f.photo_id = p.id AND f.status = 'ok'
                            AND (?1 IS NULL OR f.volume_id = ?1))
+               AND p.private = ?2
              ORDER BY COALESCE(p.user_taken_at, p.taken_at) DESC, p.id DESC",
         )?;
-        let rows = st.query_map([volume_id], |r| {
+        let rows = st.query_map(params![volume_id, private], |r| {
             let src: String = r.get(4)?;
             let rel: String = r.get(10)?;
             Ok(PhotoRow {
@@ -608,7 +620,7 @@ impl Catalog {
     pub fn review_blurry(&self, threshold: f64) -> Result<Vec<PhotoRow>> {
         let ids: Vec<i64> = {
             let mut st = self.conn.prepare(
-                "SELECT id FROM photos WHERE kind = 'image' AND review_ok = 0
+                "SELECT id FROM photos WHERE kind = 'image' AND review_ok = 0 AND private = 0
                  AND sharpness IS NOT NULL AND sharpness < ?1",
             )?;
             let rows = st.query_map([threshold], |r| r.get(0))?;
@@ -1039,6 +1051,27 @@ impl Catalog {
         Ok(out)
     }
 
+    // ---------- carpeta privada ----------
+
+    pub fn set_private(&self, photo_ids: &[i64], private: bool) -> Result<()> {
+        for id in photo_ids {
+            self.conn.execute("UPDATE photos SET private = ?2 WHERE id = ?1", params![id, private])?;
+        }
+        Ok(())
+    }
+
+    pub fn meta_get(&self, k: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT v FROM meta WHERE k = ?1", [k], |r| r.get(0)).optional()?)
+    }
+
+    pub fn meta_set(&self, k: &str, v: Option<&str>) -> Result<()> {
+        match v {
+            Some(v) => self.conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?1, ?2)", params![k, v])?,
+            None => self.conn.execute("DELETE FROM meta WHERE k = ?1", [k])?,
+        };
+        Ok(())
+    }
+
     // ---------- favoritas ----------
 
     pub fn set_favorite(&self, photo_ids: &[i64], fav: bool) -> Result<()> {
@@ -1247,6 +1280,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("place_cc", "TEXT"),
         ("place_checked", "INTEGER NOT NULL DEFAULT 0"),
         ("favorite", "INTEGER NOT NULL DEFAULT 0"),
+        ("private", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         if !cols.iter().any(|c| c == col) {
             conn.execute_batch(&format!("ALTER TABLE photos ADD COLUMN {col} {ty}"))?;

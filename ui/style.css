@@ -373,3 +373,4 @@ body.mobile .nav.mobile-only { display: flex !important; }
 .viewer.slideshow:hover .viewer-top { opacity: 1; }
 .viewer.slideshow .v-media img { animation: fadein .8s; }
 @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+.input.pin { font-size: 24px; letter-spacing: .4em; text-align: center; width: 100%; margin-top: 10px; }

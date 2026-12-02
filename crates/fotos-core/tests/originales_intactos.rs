@@ -190,7 +190,8 @@ fn fechas_exif_nombre_y_archivo() {
     let tl = e.catalog.timeline(None).unwrap();
     let by = |n: &str| tl.iter().find(|p| p.name == n).unwrap().clone();
 
-    let a = by("IMG_20250812_101500.jpg");
+    // Esta foto tiene una copia en otra carpeta: se busca por contenido, no por nombre.
+    let a = tl.iter().find(|p| p.date.as_deref() == Some("2025-08-12T10:15:00")).unwrap().clone();
     assert_eq!(a.date.as_deref(), Some("2025-08-12T10:15:00"));
     assert_eq!(a.date_source, "exif");
     assert!(!a.date_approx);

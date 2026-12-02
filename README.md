@@ -20,7 +20,11 @@ miniaturas se guardan en `%LOCALAPPDATA%\AppFotos`.
   - GPS desde EXIF.
   - Sin duplicados: la misma foto en varias ubicaciones se ve una sola vez.
   - Archivos ilegibles registrados sin detener el escaneo.
-- [ ] Paso 2: interfaz al estilo Google Fotos (Tauri)
+- [x] Paso 2: interfaz al estilo Google Fotos (Tauri, carpeta `src-tauri` + `ui`)
+  - Línea de tiempo por mes y día, búsqueda por nombre y fecha, vista por unidad.
+  - Visor con anterior/siguiente (flechas del teclado), ruta original y
+    «Abrir ubicación en el Explorador». Corrección de fecha solo en el catálogo.
+  - Aviso al conectar un pendrive: abrir su catálogo o añadirlo por primera vez.
 - [ ] Paso 3: lugares, álbumes y caras
 - [ ] Paso 4: pruebas e instalador para Windows
 
@@ -34,3 +38,11 @@ cargo test -p fotos-core
 organizar conserva rutas, contenido y fechas de modificación de los originales,
 y que un pendrive desconectado y reconectado con otra letra recupera su
 catálogo sin duplicados.
+
+## Instalador
+
+Cada cambio en `main` compila el instalador de Windows en GitHub Actions
+(workflow «Instalador Windows»). Se descarga desde la pestaña *Actions*, en el
+apartado *Artifacts* de la última ejecución.
+
+Para compilarlo en local en Windows: `npx @tauri-apps/cli@2 build`.

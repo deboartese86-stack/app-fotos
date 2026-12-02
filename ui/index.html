@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>App Fotos</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5" fill="var(--accent)"/><circle cx="16" cy="8" r="2" fill="#ffd666"/><path d="M4 19l6-9 5 9z" fill="#fff"/><path d="M11 19l4-6 5 6z" fill="#dcecf8"/></svg>
+      <span>App Fotos</span>
+    </div>
+    <label class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 9.5 16a6.5 6.5 0 0 0 4.2-1.6l.3.3v.8l5 5 1.5-1.5-5-5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z"/></svg>
+      <input id="search" type="search" placeholder="Buscar por nombre, fecha (2025, agosto 2025…) o lugar" autocomplete="off">
+    </label>
+    <button id="btn-add" class="btn primary">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z"/></svg>
+      Añadir carpeta o unidad
+    </button>
+  </header>
+
+  <nav class="sidebar" aria-label="Secciones">
+    <button class="nav active" data-view="fotos">
+      <svg viewBox="0 0 24 24"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg>
+      Fotos
+    </button>
+    <button class="nav" data-view="lugares">
+      <svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-7 7c0 5.3 7 13 7 13s7-7.7 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z"/></svg>
+      Lugares
+    </button>
+    <button class="nav" data-view="personas">
+      <svg viewBox="0 0 24 24"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z"/></svg>
+      Personas
+    </button>
+    <div class="nav-title">Unidades</div>
+    <div id="drives"></div>
+  </nav>
+
+  <main id="main" tabindex="-1">
+    <div id="banners"></div>
+    <section id="view"></section>
+  </main>
+
+  <div id="scanbar" class="scanbar" hidden>
+    <div class="scan-text"><strong id="scan-title">Buscando fotos…</strong><span id="scan-detail"></span></div>
+    <div class="progress"><div id="scan-fill"></div></div>
+    <button id="btn-cancel" class="btn">Cancelar</button>
+  </div>
+
+  <div id="viewer" class="viewer" hidden role="dialog" aria-modal="true" aria-label="Visor de fotos">
+    <div class="viewer-top">
+      <button id="v-close" class="icon-btn" title="Cerrar (Esc)" aria-label="Cerrar"><svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button>
+      <div class="v-title" id="v-title"></div>
+      <button id="v-info-toggle" class="icon-btn" title="Información (I)" aria-label="Información"><svg viewBox="0 0 24 24"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16z"/></svg></button>
+    </div>
+    <div class="v-stage">
+      <button id="v-prev" class="v-nav prev" title="Anterior (←)" aria-label="Anterior"><svg viewBox="0 0 24 24"><path d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg></button>
+      <div class="v-media" id="v-media"></div>
+      <button id="v-next" class="v-nav next" title="Siguiente (→)" aria-label="Siguiente"><svg viewBox="0 0 24 24"><path d="M10 6 8.6 7.4 13.2 12l-4.6 4.6L10 18l6-6z"/></svg></button>
+    </div>
+    <aside class="v-info" id="v-info">
+      <h3>Información</h3>
+      <div class="info-row">
+        <div class="info-label">Fecha</div>
+        <div id="v-date"></div>
+        <div class="date-edit">
+          <input type="datetime-local" id="v-date-input" step="1">
+          <button id="v-date-save" class="btn small">Guardar</button>
+          <button id="v-date-reset" class="btn small ghost" hidden>Usar la original</button>
+        </div>
+        <p class="hint">El cambio se guarda solo en el catálogo. La foto original no se modifica.</p>
+      </div>
+      <div class="info-row" id="v-place-row" hidden>
+        <div class="info-label">Ubicación GPS</div>
+        <div id="v-place"></div>
+      </div>
+      <div class="info-row">
+        <div class="info-label">Dónde está el original</div>
+        <div id="v-locations"></div>
+      </div>
+    </aside>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

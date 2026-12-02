@@ -1,0 +1,235 @@
+// Sin ventana de consola en Windows (versión final).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use fotos_core::catalog::{Catalog, Location, PhotoRow, VolumeRow};
+use fotos_core::scanner::{scan, ScanOptions, ScanReport};
+use fotos_core::volume::{SystemVolumes, VolumeInfo, VolumeResolver};
+use fotos_core::paths;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+
+struct AppState {
+    data_dir: PathBuf,
+    catalog: Mutex<Catalog>,
+    volumes: Arc<SystemVolumes>,
+    scanning: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+}
+
+type CmdResult<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+#[derive(Serialize)]
+struct Overview {
+    volumes: Vec<VolumeRow>,
+    unreadable: Vec<(String, String)>,
+    scanning: bool,
+    data_dir: String,
+}
+
+#[tauri::command]
+fn overview(state: State<AppState>) -> CmdResult<Overview> {
+    let cat = state.catalog.lock().unwrap();
+    Ok(Overview {
+        volumes: cat.volumes().map_err(err)?,
+        unreadable: cat.unreadable().map_err(err)?,
+        scanning: state.scanning.load(Ordering::Relaxed),
+        data_dir: state.data_dir.to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+fn timeline(state: State<AppState>, volume_id: Option<i64>) -> CmdResult<Vec<PhotoRow>> {
+    state.catalog.lock().unwrap().timeline(volume_id).map_err(err)
+}
+
+#[tauri::command]
+fn locations(state: State<AppState>, photo_id: i64) -> CmdResult<Vec<Location>> {
+    state.catalog.lock().unwrap().locations(photo_id).map_err(err)
+}
+
+/// Corrige la fecha solo en el catálogo. `date = null` vuelve a la detectada.
+#[tauri::command]
+fn set_date(state: State<AppState>, photo_id: i64, date: Option<String>) -> CmdResult<()> {
+    state
+        .catalog
+        .lock()
+        .unwrap()
+        .set_user_date(photo_id, date.as_deref())
+        .map_err(err)
+}
+
+#[derive(Serialize)]
+struct DriveCheck {
+    /// Unidades ya conocidas que se acaban de conectar.
+    reconnected: Vec<VolumeRow>,
+    /// Pendrives o discos externos que nunca se han añadido.
+    new_removable: Vec<VolumeInfo>,
+}
+
+/// Se llama cada pocos segundos: actualiza «conectada / desconectada».
+#[tauri::command]
+fn check_drives(state: State<AppState>) -> CmdResult<DriveCheck> {
+    let present = state.volumes.connected();
+    let cat = state.catalog.lock().unwrap();
+    let (reconnected, unknown) = cat.sync_connected(&present).map_err(err)?;
+    let all = cat.volumes().map_err(err)?;
+    Ok(DriveCheck {
+        reconnected: all.into_iter().filter(|v| reconnected.contains(&v.id)).collect(),
+        new_removable: unknown.into_iter().filter(|v| v.removable).collect(),
+    })
+}
+
+#[derive(Clone, Serialize)]
+struct ScanDone {
+    reports: Vec<ScanReport>,
+    error: Option<String>,
+}
+
+fn start_scan(app: AppHandle, state: &AppState, folders: Vec<PathBuf>) -> CmdResult<()> {
+    if state.scanning.swap(true, Ordering::SeqCst) {
+        return Err("Ya hay un escaneo en curso.".into());
+    }
+    state.cancel.store(false, Ordering::SeqCst);
+    let data_dir = state.data_dir.clone();
+    let volumes = state.volumes.clone();
+    let scanning = state.scanning.clone();
+    let cancel = state.cancel.clone();
+    std::thread::spawn(move || {
+        let mut done = ScanDone { reports: vec![], error: None };
+        // Conexión propia para no bloquear la interfaz durante el escaneo.
+        match Catalog::open(&paths::catalog_path(&data_dir)) {
+            Ok(cat) => {
+                let opts = ScanOptions { thumbs_dir: paths::thumbs_dir(&data_dir) };
+                for folder in folders {
+                    let r = scan(&cat, volumes.as_ref(), &folder, &opts, &cancel, |p| {
+                        let _ = app.emit("scan-progress", p);
+                    });
+                    match r {
+                        Ok(rep) => {
+                            let stop = rep.cancelled;
+                            done.reports.push(rep);
+                            if stop {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            done.error = Some(format!("{}: {e}", folder.display()));
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(e) => done.error = Some(e.to_string()),
+        }
+        scanning.store(false, Ordering::SeqCst);
+        let _ = app.emit("scan-done", done);
+    });
+    Ok(())
+}
+
+/// Añade una carpeta o unidad completa y la escanea.
+#[tauri::command]
+fn add_folder(app: AppHandle, state: State<AppState>, path: String) -> CmdResult<()> {
+    let p = PathBuf::from(&path);
+    if !p.is_dir() {
+        return Err(format!("No se encuentra la carpeta {path}"));
+    }
+    start_scan(app, &state, vec![p])
+}
+
+/// Vuelve a escanear las carpetas ya añadidas de una unidad (solo cambia lo nuevo).
+#[tauri::command]
+fn rescan_volume(app: AppHandle, state: State<AppState>, volume_id: i64) -> CmdResult<()> {
+    let folders = state
+        .catalog
+        .lock()
+        .unwrap()
+        .sources_of_volume(volume_id)
+        .map_err(err)?
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .collect::<Vec<_>>();
+    if folders.is_empty() {
+        return Err("La unidad no está conectada.".into());
+    }
+    start_scan(app, &state, folders)
+}
+
+#[tauri::command]
+fn cancel_scan(state: State<AppState>) {
+    state.cancel.store(true, Ordering::SeqCst);
+}
+
+/// Abre el Explorador de Windows con el archivo seleccionado. Solo abre una
+/// ventana: no toca el archivo.
+#[tauri::command]
+fn reveal(path: String) -> CmdResult<()> {
+    let p = Path::new(&path);
+    if !p.exists() {
+        return Err("La unidad está desconectada o el archivo ya no está ahí.".into());
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", p.display()))
+            .spawn()
+            .map_err(err)?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(p.parent().unwrap_or(p))
+            .spawn()
+            .map_err(err)?;
+    }
+    Ok(())
+}
+
+/// Ruta para mostrar la foto a tamaño completo, si su unidad está conectada.
+#[tauri::command]
+fn original_path(state: State<AppState>, photo_id: i64) -> CmdResult<Option<String>> {
+    let locs = state.catalog.lock().unwrap().locations(photo_id).map_err(err)?;
+    Ok(locs
+        .into_iter()
+        .filter(|l| l.connected)
+        .map(|l| l.full_path)
+        .find(|p| Path::new(p).is_file()))
+}
+
+fn main() {
+    let data_dir = paths::data_dir();
+    let catalog = Catalog::open(&paths::catalog_path(&data_dir))
+        .expect("no se pudo abrir el catálogo en la carpeta de datos del usuario");
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState {
+            data_dir,
+            catalog: Mutex::new(catalog),
+            volumes: Arc::new(SystemVolumes),
+            scanning: Arc::new(AtomicBool::new(false)),
+            cancel: Arc::new(AtomicBool::new(false)),
+        })
+        .invoke_handler(tauri::generate_handler![
+            overview,
+            timeline,
+            locations,
+            set_date,
+            check_drives,
+            add_folder,
+            rescan_volume,
+            cancel_scan,
+            reveal,
+            original_path,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error al iniciar App Fotos");
+}

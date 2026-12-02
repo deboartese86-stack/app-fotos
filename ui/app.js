@@ -1,0 +1,461 @@
+"use strict";
+
+// ---------- puente con la app (Tauri) ----------
+const T = window.__TAURI__;
+const invoke = (cmd, args) => T.core.invoke(cmd, args);
+const listen = (ev, cb) => T.event.listen(ev, cb);
+const fileSrc = (p) => T.core.convertFileSrc(p);
+
+// ---------- estado ----------
+const S = {
+  photos: [],          // fotos de la vista actual, de la más nueva a la más antigua
+  shown: [],           // tras aplicar la búsqueda
+  view: { kind: "fotos" },
+  volumes: [],
+  dismissed: new Set(),
+  viewerIndex: -1,
+};
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) if (k != null) e.append(k);
+  return e;
+};
+const icon = (d) => {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 24 24");
+  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  p.setAttribute("d", d);
+  s.append(p);
+  return s;
+};
+const ICON = {
+  pin: "M12 2a7 7 0 0 0-7 7c0 5.3 7 13 7 13s7-7.7 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z",
+  usb: "M15 7v4h1v2h-3V5h2l-3-4-3 4h2v8H8v-2.1A2 2 0 1 0 6 11v2a2 2 0 0 0 2 2h3v3.1a2.5 2.5 0 1 0 2 0V15h3a2 2 0 0 0 2-2v-2h1V7z",
+  disk: "M20 13H4c-.6 0-1 .4-1 1v6c0 .6.4 1 1 1h16c.6 0 1-.4 1-1v-6c0-.6-.4-1-1-1zM7 19a2 2 0 1 1 0-4 2 2 0 0 1 0 4zM20 3H4c-.6 0-1 .4-1 1v6c0 .6.4 1 1 1h16c.6 0 1-.4 1-1V4c0-.6-.4-1-1-1zM7 9a2 2 0 1 1 0-4 2 2 0 0 1 0 4z",
+  off: "M19 13H5v-2h14v2z",
+  play: "M8 5v14l11-7z",
+  photo: "M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z",
+  folder: "M10 4H4a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z",
+};
+
+// ---------- fechas en español ----------
+const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+const fmtDay = new Intl.DateTimeFormat("es-ES", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+const fmtFull = new Intl.DateTimeFormat("es-ES", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const parseDate = (s) => (s ? new Date(s) : null); // "YYYY-MM-DDTHH:MM:SS" = hora local
+const ymd = (s) => (s || "").slice(0, 10);
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+function sourceLabel(p) {
+  switch (p.date_source) {
+    case "exif": return "Fecha de la cámara";
+    case "manual": return "Fecha corregida por ti (solo en el catálogo)";
+    case "filename": return "Fecha aproximada, deducida del nombre del archivo";
+    default: return "Fecha aproximada, tomada de la fecha del archivo";
+  }
+}
+
+// ---------- utilidades ----------
+let toastTimer;
+function toast(msg, ms = 4000) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+async function safe(fn) {
+  try { return await fn(); } catch (e) { toast(String(e)); }
+}
+
+// ---------- carga de datos ----------
+async function loadOverview() {
+  const o = await invoke("overview");
+  S.volumes = o.volumes;
+  renderDrives();
+  setScanning(o.scanning);
+  return o;
+}
+
+async function loadPhotos() {
+  const vid = S.view.kind === "unidad" ? S.view.id : null;
+  S.photos = await invoke("timeline", { volumeId: vid });
+  applySearch();
+}
+
+// ---------- búsqueda ----------
+function normalize(s) {
+  return s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+}
+function matches(p, tokens) {
+  const d = parseDate(p.date);
+  const hay = normalize([
+    p.name,
+    d ? `${d.getDate()} ${MESES[d.getMonth()]} ${d.getFullYear()}` : "",
+    ymd(p.date),
+    d ? `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}` : "",
+    p.place || "",
+  ].join(" "));
+  return tokens.every((t) => hay.includes(t));
+}
+function applySearch() {
+  const q = normalize($("search").value.trim());
+  const tokens = q.split(/\s+/).filter((t) => t && t !== "de");
+  S.shown = tokens.length ? S.photos.filter((p) => matches(p, tokens)) : S.photos;
+  renderView();
+}
+
+// ---------- barra lateral ----------
+function renderDrives() {
+  const box = $("drives");
+  box.replaceChildren();
+  if (!S.volumes.length) {
+    box.append(el("div", { class: "nav-title", style: "text-transform:none;letter-spacing:0;font-weight:400" }, "Aún no has añadido ninguna."));
+  }
+  for (const v of S.volumes) {
+    const active = S.view.kind === "unidad" && S.view.id === v.id;
+    box.append(el("button", {
+      class: `nav${active ? " active" : ""}${v.connected ? "" : " offline"}`,
+      title: v.connected ? v.mount_root : "Unidad desconectada",
+      onclick: () => go({ kind: "unidad", id: v.id }),
+    },
+      icon(v.removable ? ICON.usb : ICON.disk),
+      el("span", { class: "grow" },
+        el("span", {}, v.label),
+        el("span", { class: "sub" }, v.connected ? `${v.photo_count} fotos · ${v.mount_root}` : "Unidad desconectada")),
+    ));
+  }
+  document.querySelectorAll(".nav[data-view]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.view === S.view.kind));
+}
+
+async function go(view) {
+  S.view = view;
+  $("search").value = "";
+  renderDrives();
+  $("main").scrollTop = 0;
+  await safe(loadPhotos);
+}
+
+// ---------- vistas ----------
+function renderView() {
+  const v = $("view");
+  v.replaceChildren();
+  if (S.view.kind === "lugares") return v.append(soon("Lugares", ICON.pin,
+    "Aquí aparecerán álbumes automáticos como «Belluno · 12–14 agosto 2025», creados con el GPS de tus fotos y una base de lugares sin conexión."));
+  if (S.view.kind === "personas") return v.append(soon("Personas", "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z",
+    "Aquí podrás activar la agrupación por caras. Se hará en tu ordenador, sin internet, y las fotos no se duplican: es solo otra forma de verlas."));
+
+  if (S.view.kind === "unidad") {
+    const vol = S.volumes.find((x) => x.id === S.view.id);
+    if (vol) {
+      v.append(el("div", { class: "section-head" },
+        el("h1", {}, vol.label),
+        el("span", { class: vol.connected ? "muted" : "approx" }, vol.connected ? vol.mount_root : "Unidad desconectada"),
+        vol.connected ? el("button", { class: "btn", onclick: () => safe(() => invoke("rescan_volume", { volumeId: vol.id }).then(() => setScanning(true))) }, "Buscar cambios") : null,
+      ));
+    }
+  }
+
+  if (!S.photos.length && S.view.kind === "fotos") {
+    return v.append(el("div", { class: "empty" },
+      bigIcon(ICON.photo),
+      el("h2", {}, "Tus fotos, sin moverlas de su sitio"),
+      el("p", {}, "Elige una carpeta, un pendrive o un disco externo. App Fotos solo lee tus fotos: no las mueve, no las copia y no las cambia."),
+      el("button", { class: "btn primary", onclick: pickFolder }, "Añadir carpeta o unidad"),
+    ));
+  }
+  if (!S.shown.length) {
+    return v.append(el("div", { class: "empty" }, el("h2", {}, "No hay resultados"),
+      el("p", {}, $("search").value ? "Prueba con otro nombre, un año (2025) o un mes (agosto 2025)." : "Esta unidad todavía no tiene fotos en el catálogo.")));
+  }
+
+  // Agrupar por mes y día.
+  let month = null, day = null, grid = null, monthEl = null, count = null, n = 0;
+  S.shown.forEach((p, i) => {
+    const d = parseDate(p.date);
+    const mKey = d ? `${d.getFullYear()}-${d.getMonth()}` : "sin";
+    const dKey = ymd(p.date) || "sin";
+    if (mKey !== month) {
+      month = mKey;
+      monthEl = el("section", { class: "month" },
+        el("h2", {}, d ? `${cap(MESES[d.getMonth()])} de ${d.getFullYear()}` : "Sin fecha"));
+      v.append(monthEl);
+      day = null;
+    }
+    if (dKey !== day) {
+      day = dKey;
+      n = 0;
+      count = el("span", { class: "count" });
+      grid = el("div", { class: "grid" });
+      monthEl.append(el("div", { class: "day" }, el("h3", {}, d ? cap(fmtDay.format(d)) : "", count), grid));
+    }
+    n++;
+    count.textContent = n > 1 ? `· ${n}` : "";
+    grid.append(tile(p, i));
+  });
+}
+
+function bigIcon(path) {
+  const big = icon(path);
+  big.classList.add("big");
+  return big;
+}
+function soon(title, path, text) {
+  return el("div", { class: "empty" }, bigIcon(path), el("h2", {}, title), el("p", {}, text), el("p", {}, el("strong", {}, "Próximamente.")));
+}
+
+function tile(p, i) {
+  const ar = p.width && p.height ? p.width / p.height : 1;
+  const t = el("button", {
+    class: "tile",
+    style: `width:calc(var(--row) * ${ar.toFixed(3)});flex-grow:${Math.round(ar * 100)}`,
+    title: `${p.name}${p.date_approx ? " · fecha aproximada" : ""}${p.offline ? " · unidad desconectada" : ""}`,
+    onclick: () => openViewer(i),
+  });
+  if (p.thumb) t.append(el("img", { src: fileSrc(p.thumb), loading: "lazy", alt: p.name }));
+  else t.append(el("div", { class: "noimg" }, p.kind === "video" ? "Vídeo" : "Sin vista previa", el("br"), p.name));
+  const badges = el("div", { class: "badges" });
+  if (p.date_approx) badges.append(el("span", { class: "badge", title: "Fecha aproximada" }, "≈ fecha"));
+  if (p.offline) badges.append(el("span", { class: "badge", title: "Unidad desconectada" }, icon(ICON.off), "desconectada"));
+  if (badges.childNodes.length) t.append(badges);
+  if (p.kind === "video") t.append(el("span", { class: "badge play" }, icon(ICON.play)));
+  return t;
+}
+
+// ---------- visor ----------
+async function openViewer(i) {
+  S.viewerIndex = i;
+  $("viewer").hidden = false;
+  await showCurrent();
+  $("v-close").focus();
+}
+function closeViewer() {
+  $("viewer").hidden = true;
+  $("v-media").replaceChildren();
+  S.viewerIndex = -1;
+}
+async function step(delta) {
+  const j = S.viewerIndex + delta;
+  if (j < 0 || j >= S.shown.length) return;
+  S.viewerIndex = j;
+  await showCurrent();
+}
+async function showCurrent() {
+  const p = S.shown[S.viewerIndex];
+  if (!p) return closeViewer();
+  $("v-prev").disabled = S.viewerIndex === 0;
+  $("v-next").disabled = S.viewerIndex === S.shown.length - 1;
+  $("v-title").textContent = `${p.name}  ·  ${S.viewerIndex + 1} de ${S.shown.length}`;
+
+  const media = $("v-media");
+  media.replaceChildren();
+  const path = await invoke("original_path", { photoId: p.id }).catch(() => null);
+  if (path && p.kind === "video") {
+    media.append(el("video", { src: fileSrc(path), controls: true, autoplay: true }));
+  } else if (path) {
+    const img = el("img", { src: fileSrc(path), alt: p.name });
+    // Si el WebView no sabe mostrar el formato (p. ej. HEIC), usamos la miniatura.
+    img.onerror = () => { if (p.thumb) img.src = fileSrc(p.thumb); };
+    media.append(img);
+  } else {
+    media.append(el("div", { class: "v-offline" },
+      p.thumb ? el("img", { src: fileSrc(p.thumb), alt: p.name }) : null,
+      el("p", {}, "Unidad desconectada"),
+      el("div", {}, "Conecta el pendrive o disco para ver la foto a tamaño completo.")));
+  }
+  // Precargar la siguiente
+  const nx = S.shown[S.viewerIndex + 1];
+  if (nx && nx.thumb) new Image().src = fileSrc(nx.thumb);
+
+  renderInfo(p);
+}
+
+async function renderInfo(p) {
+  const d = parseDate(p.date);
+  $("v-date").replaceChildren(
+    el("div", {}, d ? cap(fmtFull.format(d)) : "Sin fecha"),
+    el("div", { class: p.date_approx ? "approx" : "muted" }, sourceLabel(p)));
+  $("v-date-input").value = p.date ? p.date.slice(0, 19) : "";
+  $("v-date-reset").hidden = p.date_source !== "manual";
+
+  $("v-place-row").hidden = p.lat == null;
+  if (p.lat != null) $("v-place").textContent = `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`;
+
+  const box = $("v-locations");
+  box.replaceChildren();
+  const locs = await invoke("locations", { photoId: p.id }).catch(() => []);
+  if (locs.length > 1) box.append(el("p", { class: "hint" }, `Esta foto está guardada en ${locs.length} sitios. Se muestra una sola vez.`));
+  for (const l of locs) {
+    box.append(el("div", { class: "loc" },
+      el("div", { class: `state${l.connected ? "" : " off"}` }, l.connected ? l.volume_label : `${l.volume_label} · Unidad desconectada`),
+      el("div", { class: "path" }, l.full_path),
+      el("button", { class: "btn small", disabled: !l.connected, onclick: () => safe(() => invoke("reveal", { path: l.full_path })) },
+        icon(ICON.folder), "Abrir ubicación en el Explorador")));
+  }
+}
+
+async function saveDate(value) {
+  const p = S.shown[S.viewerIndex];
+  if (!p) return;
+  await invoke("set_date", { photoId: p.id, date: value });
+  const id = p.id;
+  await loadPhotos();
+  const j = S.shown.findIndex((x) => x.id === id);
+  S.viewerIndex = j >= 0 ? j : 0;
+  await showCurrent();
+  toast(value ? "Fecha guardada en el catálogo. La foto original no se ha modificado." : "Se usa de nuevo la fecha original.");
+}
+
+// ---------- añadir y escanear ----------
+async function pickFolder() {
+  const path = await invoke("plugin:dialog|open", {
+    options: { directory: true, multiple: false, title: "Elige una carpeta, un pendrive o un disco" },
+  }).catch(() => null);
+  if (!path) return;
+  await safe(async () => {
+    await invoke("add_folder", { path });
+    setScanning(true);
+  });
+}
+
+function setScanning(on) {
+  $("scanbar").hidden = !on;
+  $("btn-add").disabled = on;
+  if (on) {
+    $("scan-title").textContent = "Buscando fotos…";
+    $("scan-detail").textContent = "Solo se leen los archivos; no se cambia nada.";
+    $("scan-fill").style.width = "0";
+    $("btn-cancel").disabled = false;
+  }
+}
+
+listen("scan-progress", (e) => {
+  const p = e.payload;
+  $("scanbar").hidden = false;
+  $("scan-title").textContent = p.total ? `Procesando ${Math.min(p.done + 1, p.total)} de ${p.total}` : "Buscando fotos…";
+  $("scan-detail").textContent = p.current || "";
+  $("scan-fill").style.width = p.total ? `${(100 * p.done) / p.total}%` : "0";
+});
+
+listen("scan-done", async (e) => {
+  const { reports, error } = e.payload;
+  setScanning(false);
+  await loadOverview();
+  await loadPhotos();
+  if (error) return toast(`No se pudo terminar: ${error}`, 8000);
+  const sum = (k) => reports.reduce((a, r) => a + r[k], 0);
+  const parts = [];
+  if (sum("added")) parts.push(`${sum("added")} nuevas`);
+  if (sum("updated")) parts.push(`${sum("updated")} actualizadas`);
+  if (sum("duplicates")) parts.push(`${sum("duplicates")} repetidas (se muestran una vez)`);
+  if (sum("unreadable")) parts.push(`${sum("unreadable")} no se pudieron leer`);
+  if (sum("missing")) parts.push(`${sum("missing")} ya no están en la carpeta`);
+  const cancelled = reports.some((r) => r.cancelled);
+  toast(`${cancelled ? "Escaneo cancelado" : "Listo"}: ${parts.length ? parts.join(", ") : "sin cambios"}.`, 7000);
+  renderBanners([]);
+});
+
+// ---------- unidades que se conectan ----------
+let pendingBanners = [];
+function renderBanners(list) {
+  if (list) pendingBanners = list;
+  const box = $("banners");
+  box.replaceChildren();
+  for (const b of pendingBanners) {
+    if (S.dismissed.has(b.key)) continue;
+    box.append(el("div", { class: "banner" },
+      icon(ICON.usb),
+      el("div", { class: "grow" }, b.text),
+      ...b.actions.map(([label, fn, primary]) => el("button", { class: `btn small${primary ? " primary" : ""}`, onclick: fn }, label)),
+      el("button", { class: "btn small ghost", onclick: () => { S.dismissed.add(b.key); renderBanners(); } }, "Ahora no")));
+  }
+}
+
+async function checkDrives() {
+  const r = await invoke("check_drives").catch(() => null);
+  if (!r) return;
+  const before = JSON.stringify(S.volumes.map((v) => [v.id, v.connected, v.mount_root]));
+  await loadOverview();
+  const after = JSON.stringify(S.volumes.map((v) => [v.id, v.connected, v.mount_root]));
+  if (before !== after) await loadPhotos();
+
+  const list = pendingBanners.filter((b) => !S.dismissed.has(b.key));
+  for (const v of r.reconnected) {
+    S.dismissed.delete(`vol-${v.id}`);
+    list.push({
+      key: `vol-${v.id}`,
+      text: `Se ha conectado «${v.label}» (${v.mount_root}). Ya está en tu catálogo.`,
+      actions: [
+        ["Abrir su catálogo", () => { S.dismissed.add(`vol-${v.id}`); renderBanners(); go({ kind: "unidad", id: v.id }); }, true],
+        ["Buscar cambios", () => { S.dismissed.add(`vol-${v.id}`); renderBanners(); safe(() => invoke("rescan_volume", { volumeId: v.id }).then(() => setScanning(true))); }],
+      ],
+    });
+  }
+  for (const v of r.new_removable) {
+    const key = `new-${v.key}`;
+    if (list.some((b) => b.key === key)) continue;
+    list.push({
+      key,
+      text: `Se ha conectado «${v.label}» (${v.mount_root}). ¿Quieres añadir sus fotos?`,
+      actions: [["Añadir por primera vez", () => {
+        S.dismissed.add(key); renderBanners();
+        safe(() => invoke("add_folder", { path: v.mount_root }).then(() => setScanning(true)));
+      }, true]],
+    });
+  }
+  renderBanners(list);
+}
+
+// ---------- eventos ----------
+$("btn-add").addEventListener("click", pickFolder);
+$("btn-cancel").addEventListener("click", () => {
+  invoke("cancel_scan");
+  $("btn-cancel").disabled = true;
+  $("scan-title").textContent = "Cancelando…";
+});
+let searchTimer;
+$("search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(applySearch, 150);
+});
+document.querySelectorAll(".nav[data-view]").forEach((b) =>
+  b.addEventListener("click", () => go({ kind: b.dataset.view })));
+
+$("v-close").addEventListener("click", closeViewer);
+$("v-prev").addEventListener("click", () => step(-1));
+$("v-next").addEventListener("click", () => step(1));
+$("v-info-toggle").addEventListener("click", () => $("viewer").classList.toggle("with-info"));
+$("v-date-save").addEventListener("click", () => {
+  const v = $("v-date-input").value;
+  if (!v) return toast("Elige una fecha.");
+  safe(() => saveDate(v.length === 16 ? `${v}:00` : v));
+});
+$("v-date-reset").addEventListener("click", () => safe(() => saveDate(null)));
+
+document.addEventListener("keydown", (e) => {
+  if ($("viewer").hidden) {
+    if (e.key === "/" && document.activeElement !== $("search")) { e.preventDefault(); $("search").focus(); }
+    return;
+  }
+  if (e.target.tagName === "INPUT") return;
+  if (e.key === "Escape") closeViewer();
+  else if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === "ArrowRight") step(1);
+  else if (e.key.toLowerCase() === "i") $("viewer").classList.toggle("with-info");
+});
+
+// ---------- inicio ----------
+(async () => {
+  await safe(loadOverview);
+  await safe(loadPhotos);
+  await checkDrives();
+  setInterval(checkDrives, 4000);
+})();

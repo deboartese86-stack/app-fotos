@@ -53,6 +53,8 @@ const IT = {
   "Buscar cambios": "Cerca modifiche",
   "Buscar por nombre, fecha (2025, agosto 2025…) o lugar": "Cerca per nome, data (2025, agosto 2025…) o luogo",
   "Buscar: 2025, agosto, Roma…": "Cerca: 2025, agosto, Roma…",
+  "Buscar: vídeos, 2025, Roma…": "Cerca: video, 2025, Roma…",
+  "Buscar: vídeos, fecha (agosto 2025), lugar o nombre": "Cerca: video, data (agosto 2025), luogo o nome",
   "Cada foto se copia, se comprueba que la copia es idéntica y solo entonces se quita del sitio original. Si algo falla, el original se queda donde estaba.": "Ogni foto viene copiata, si verifica che la copia sia identica e solo allora viene tolta dal posto originale. Se qualcosa va storto, l'originale resta dov'era.",
   "Cambiar PIN": "Cambia PIN",
   "Cambiar nombre": "Rinomina",

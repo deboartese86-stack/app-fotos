@@ -207,7 +207,13 @@ function matches(p, tokens) {
     d ? `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}` : "",
     p.place || "",
   ].join(" "));
-  return tokens.every((t) => hay.includes(t));
+  return tokens.every((t) => {
+    // Palabras especiales: «vídeos», «fotos», «favoritas» filtran por tipo (también en italiano).
+    if (/^videos?$/.test(t)) return p.kind === "video";
+    if (/^(fotos?|imagenes|immagini)$/.test(t)) return p.kind !== "video";
+    if (/^(favoritas?|favoritos?|preferit[aei]|preferiti)$/.test(t)) return !!p.favorite;
+    return hay.includes(t);
+  });
 }
 function applySearch() {
   const q = normalize($("search").value.trim());
@@ -2191,7 +2197,7 @@ document.addEventListener("keydown", (e) => {
     };
     [600, 1500, 3000].forEach((ms) => setTimeout(checkOpened, ms));
     document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(checkOpened, 400); });
-    $("search").placeholder = "Buscar: 2025, agosto, Roma…";
+    $("search").placeholder = "Buscar: vídeos, 2025, Roma…";
     // Al volver de Ajustes (permiso), recargar.
     document.addEventListener("visibilitychange", () => { if (!document.hidden) safe(loadOverview); });
   }

@@ -893,6 +893,29 @@ impl Catalog {
         Ok(out)
     }
 
+    /// Copias (ids de archivo) que están directamente en esas carpetas,
+    /// opcionalmente solo de ciertas fotos. Sirve para eliminar «solo lo de
+    /// esta carpeta» sin tocar las copias guardadas en otros sitios.
+    pub fn file_ids_in_folders(&self, folders: &[(i64, String)], only_photos: Option<&[i64]>) -> Result<Vec<i64>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, volume_id, rel_path, photo_id FROM files WHERE status = 'ok' AND photo_id IS NOT NULL")?;
+        let rows = st.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (fid, vid, rel, pid) = row?;
+            let folder = rel.rsplit_once('/').map(|x| x.0).unwrap_or("");
+            if folders.iter().any(|(v, f)| *v == vid && f == folder)
+                && only_photos.map_or(true, |ids| ids.contains(&pid))
+            {
+                out.push(fid);
+            }
+        }
+        Ok(out)
+    }
+
     /// Ids de las fotos que tienen alguna copia directamente en esas carpetas.
     pub fn photo_ids_in_folders(&self, folders: &[(i64, String)]) -> Result<std::collections::HashSet<i64>> {
         let mut st = self

@@ -192,6 +192,17 @@ fn timeline_folders(state: State<AppState>, folders: Vec<(i64, String)>) -> CmdR
     Ok(cat.timeline(None).map_err(err)?.into_iter().filter(|p| ids.contains(&p.id)).collect())
 }
 
+/// Copias que están en esas carpetas (de ciertas fotos o de todas).
+#[tauri::command]
+fn folder_file_ids(state: State<AppState>, folders: Vec<(i64, String)>, photo_ids: Option<Vec<i64>>) -> CmdResult<Vec<i64>> {
+    state
+        .catalog
+        .lock()
+        .unwrap()
+        .file_ids_in_folders(&folders, photo_ids.as_deref())
+        .map_err(err)
+}
+
 #[derive(Serialize)]
 struct DuplicateGroup {
     photo: PhotoRow,
@@ -402,6 +413,7 @@ fn main() {
             answer_suggestion,
             folders,
             timeline_folders,
+            folder_file_ids,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar App Fotos");

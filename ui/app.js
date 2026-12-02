@@ -204,7 +204,8 @@ function renderView() {
   if (S.view.kind === "carpetas-sel") {
     v.append(el("div", { class: "section-head" },
       el("button", { class: "btn ghost", onclick: () => go({ kind: "carpetas" }) }, "← Carpetas"),
-      el("h1", {}, S.view.title)));
+      el("h1", {}, S.view.title),
+      S.photos.length ? groupDelete(S.photos.map((p) => p.id), "Eliminar toda la carpeta") : null));
   }
   if (S.photos.length) v.append(sortBar());
 
@@ -239,6 +240,24 @@ function sortBar() {
       updateSelection();
     } }, icon("M18 7l-1.4-1.4-6.3 6.3 1.4 1.4L18 7zm4.2-1.4L11.7 16.2 7.5 12l-1.4 1.4 5.6 5.6 12-12-1.4-1.4zM.4 13.4 6 19l1.4-1.4L1.8 12 .4 13.4z"),
       `Seleccionar todo (${S.shown.length})`));
+}
+
+/// Botón para eliminar de una vez todas las fotos de un grupo (pide confirmación).
+function groupDelete(ids, label) {
+  return el("button", {
+    class: "gdelete", title: `${label} (${ids.length} foto${ids.length === 1 ? "" : "s"})`,
+    onclick: (e) => { e.preventDefault(); e.stopPropagation(); deleteSmart(ids); },
+  }, icon("M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"), label);
+}
+
+/// En una vista de carpetas solo se eliminan las copias de esas carpetas;
+/// en el resto, todas las copias de las fotos.
+async function deleteSmart(photoIds) {
+  if (S.view.kind === "carpetas-sel") {
+    const fileIds = await invoke("folder_file_ids", { folders: S.view.folders, photoIds });
+    return deleteFlow([], fileIds, photoIds.length);
+  }
+  return deleteFlow(photoIds, []);
 }
 
 /// Círculo para seleccionar de una vez todas las fotos de un grupo (día, mes, lugar).
@@ -277,7 +296,8 @@ function renderByDate(v, onDay) {
       month = mKey;
       const mIds = byMonth.get(mKey);
       monthEl = el("section", { class: "month" },
-        el("h2", {}, groupCheck(mIds, "Seleccionar todo el mes"), d ? `${cap(MESES[d.getMonth()])} de ${d.getFullYear()}` : "Sin fecha"));
+        el("h2", {}, groupCheck(mIds, "Seleccionar todo el mes"), d ? `${cap(MESES[d.getMonth()])} de ${d.getFullYear()}` : "Sin fecha",
+          groupDelete(mIds, "Eliminar mes")));
       v.append(monthEl);
       day = null;
     }
@@ -287,7 +307,7 @@ function renderByDate(v, onDay) {
       count = el("span", { class: "count" });
       grid = el("div", { class: "grid" });
       const dIds = byDay.get(dKey);
-      h3 = el("h3", {}, groupCheck(dIds, "Seleccionar todo el día"), d ? cap(fmtDay.format(d)) : "", count);
+      h3 = el("h3", {}, groupCheck(dIds, "Seleccionar todo el día"), d ? cap(fmtDay.format(d)) : "", count, groupDelete(dIds, "Eliminar día"));
       if (onDay) onDay(h3, dKey);
       monthEl.append(el("div", { class: "day" }, h3, grid));
     }
@@ -319,7 +339,8 @@ function renderByPlace(v) {
       el("h2", { class: "place-head" }, groupCheck(groups.get(k).map((x) => x.id), "Seleccionar todo este lugar"),
         album ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); go({ kind: "album", id: album.id }); } }, album.name)
               : "Sin lugar",
-        el("span", { class: "count" }, ` · ${groups.get(k).length}`)),
+        el("span", { class: "count" }, ` · ${groups.get(k).length}`),
+        groupDelete(groups.get(k).map((x) => x.id), "Eliminar todas")),
       album ? null : el("p", { class: "hint" }, "Fotos sin GPS: no se les inventa un lugar."),
       grid));
   }
@@ -440,7 +461,13 @@ function renderFolders(v) {
         el("div", { class: "fname" }, f.folder.split("/").pop() || f.volume_label),
         el("div", { class: "fpath" }, f.full_path)),
       el("span", { class: "muted" }, `${f.count} foto${f.count === 1 ? "" : "s"}`),
-      el("button", { class: "btn small ghost", onclick: (e) => { e.preventDefault(); openFolders([f]); } }, "Abrir")));
+      el("button", { class: "btn small ghost", onclick: (e) => { e.preventDefault(); openFolders([f]); } }, "Abrir"),
+      el("button", { class: "gdelete", disabled: !f.connected, title: "Eliminar todas las fotos de esta carpeta",
+        onclick: async (e) => {
+          e.preventDefault();
+          const ids = await invoke("folder_file_ids", { folders: [[f.volume_id, f.folder]], photoIds: null });
+          if (await deleteFlow([], ids, f.count)) { S.folders = await invoke("folders"); renderView(); }
+        } }, icon("M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"), "Eliminar carpeta")));
   }
   refresh();
 }
@@ -554,16 +581,17 @@ async function promptDialog(title, value, hint) {
 }
 
 // ---------- eliminar (Papelera de Windows, siempre con confirmación) ----------
-async function deleteFlow(photoIds, fileIds) {
+async function deleteFlow(photoIds, fileIds, photoCount) {
   const pv = await invoke("delete_preview", { photoIds, fileIds }).catch((e) => { toast(String(e)); return null; });
   if (!pv) return false;
   if (!pv.files) {
     toast(pv.offline ? "Esas fotos están en una unidad desconectada. Conéctala para poder eliminarlas." : "No hay nada que eliminar.");
     return false;
   }
-  const what = fileIds.length && !photoIds.length
+  const n = photoCount ?? photoIds.length;
+  const what = fileIds.length && !photoIds.length && !photoCount
     ? "esta copia"
-    : photoIds.length === 1 ? "esta foto" : `${photoIds.length} fotos`;
+    : n === 1 ? "esta foto" : `${n} fotos`;
   const paras = [
     [`Se enviará${pv.files > 1 ? "n" : ""} ${pv.files} archivo${pv.files > 1 ? "s" : ""} a la Papelera de reciclaje. Podrás recuperarlos desde allí.`],
     photoIds.length && pv.files > photoIds.length ? ["Algunas fotos están guardadas en más de un sitio: se eliminarán todas sus copias."] : null,
@@ -574,7 +602,7 @@ async function deleteFlow(photoIds, fileIds) {
   if (!ok) return false;
   const rep = await invoke("delete_items", { photoIds, fileIds }).catch((e) => { toast(String(e)); return null; });
   if (!rep) return false;
-  photoIds.forEach((id) => S.selected.delete(id));
+  S.selected.clear();
   updateSelection();
   await loadOverview();
   await loadPhotos();
@@ -848,7 +876,7 @@ document.querySelectorAll(".nav[data-view]").forEach((b) =>
 $("v-close").addEventListener("click", closeViewer);
 $("sel-clear").addEventListener("click", clearSelection);
 $("sel-rotate").addEventListener("click", () => safe(() => rotate([...S.selected])));
-$("sel-delete").addEventListener("click", () => deleteFlow([...S.selected], []));
+$("sel-delete").addEventListener("click", () => deleteSmart([...S.selected]));
 $("v-rotate").addEventListener("click", () => safe(viewerRotate));
 $("v-delete").addEventListener("click", viewerDelete);
 $("v-prev").addEventListener("click", () => step(-1));
@@ -867,7 +895,7 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "/" && document.activeElement !== $("search")) { e.preventDefault(); $("search").focus(); }
     if (e.target.tagName === "INPUT") return;
     if (e.key === "Escape" && S.selected.size) clearSelection();
-    if (e.key === "Delete" && S.selected.size) deleteFlow([...S.selected], []);
+    if (e.key === "Delete" && S.selected.size) deleteSmart([...S.selected]);
     return;
   }
   if (e.target.tagName === "INPUT") return;
@@ -881,6 +909,7 @@ document.addEventListener("keydown", (e) => {
 
 // ---------- inicio ----------
 (async () => {
+  invoke("plugin:app|version").then((v) => ($("version").textContent = `Versión ${v}`)).catch(() => {});
   await safe(loadOverview);
   await safe(loadPhotos);
   await checkDrives();

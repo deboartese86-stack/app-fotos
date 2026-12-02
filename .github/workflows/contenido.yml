@@ -1,0 +1,32 @@
+name: Prueba de reconocimiento de fotos
+
+on:
+  push:
+    branches: [main]
+    paths: ["crates/fotos-core/src/content.rs", "crates/fotos-core/models/**", "crates/fotos-core/tests/contenido.rs", ".github/workflows/contenido.yml"]
+  workflow_dispatch:
+
+jobs:
+  contenido:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Fotos de prueba (Wikimedia Commons)
+        run: |
+          mkdir -p fotos-prueba && cd fotos-prueba
+          UA="AppFotos-CI/1.0 (prueba de reconocimiento)"
+          get() { curl -sfL -A "$UA" -o "$1" "$2" || echo "no se pudo bajar $1"; }
+          get gato-1.jpg "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3a/Cat03.jpg/640px-Cat03.jpg"
+          get gato-2.jpg "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4d/Cat_November_2010-1a.jpg/640px-Cat_November_2010-1a.jpg"
+          get perro-1.jpg "https://upload.wikimedia.org/wikipedia/commons/thumb/2/26/YellowLabradorLooking_new.jpg/640px-YellowLabradorLooking_new.jpg"
+          get perro-2.jpg "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d9/Collage_of_Nine_Dogs.jpg/640px-Collage_of_Nine_Dogs.jpg"
+          get playa-1.jpg "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1e/Praia_do_Camilo_-_Lagos_-_Portugal.jpg/640px-Praia_do_Camilo_-_Lagos_-_Portugal.jpg"
+          get camper-1.jpg "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7b/VW_T2_Westfalia.jpg/640px-VW_T2_Westfalia.jpg"
+          find . -size -2k -delete
+          ls -la
+      - name: Probar
+        env:
+          FOTOS_TEST_IMG_DIR: ${{ github.workspace }}/fotos-prueba
+        run: cargo test --release -p fotos-core --test contenido -- --nocapture

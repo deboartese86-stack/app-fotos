@@ -18,6 +18,7 @@ dirs = "6"
 reverse_geocoder = "4"
 filetime = "0.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+tract-onnx = "0.21"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 trash = "5"
@@ -30,6 +31,7 @@ windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32
 
 [dev-dependencies]
 zip = { version = "2", default-features = false, features = ["deflate"] }
+tract-onnx = "0.21"
 tempfile = "3"
 walkdir = "2"
 blake3 = "1"

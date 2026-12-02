@@ -9,6 +9,7 @@
 
 pub mod backup;
 pub mod catalog;
+pub mod content;
 pub mod delete;
 pub mod edit;
 pub mod error;

@@ -194,6 +194,14 @@ async function loadPhotos() {
   applySearch();
 }
 
+// ---------- buscar por lo que sale en la foto (clases de ImageNet) ----------
+const CONCEPT_LABELS = {"perro":[151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,192,193,194,195,196,197,198,199,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245,246,247,248,249,250,251,252,253,254,255,256,257,258,259,260,261,262,263,264,265,266,267,268],"gato":[281,282,283,284,285],"pajaro":[7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146],"playa":[977,978],"mar":[460,976,977,978],"montana":[970,972,979,980],"lago":[975],"nieve":[450,537,795,802,970],"coche":[436,468,479,511,581,609,627,656,661,717,734,751,817],"camper":[656,675,757],"tienda":[672],"moto":[665,670],"bicicleta":[444,671,870],"barco":[472,484,510,554,576,625,628,693,724,780,814,871,913,914],"avion":[404,405,895,908],"tren":[466,547,565,705,820,829],"comida":[923,924,925,926,927,928,929,930,931,932,933,934,935,936,937,938,939,940,941,942,943,944,945,946,947,948,949,950,951,952,953,954,955,956,957,958,959,960,961,962,963,964,965,966,967,968,969],"pizza":[963],"helado":[928,929],"vino":[907,966],"cafe":[504,550,967,968],"flor":[738,985,986],"caballo":[339],"vaca":[345],"pez":[0,1,2,3,4,5,6,389,390,391,392,393,394,395,396,397],"mariposa":[321,322,323,324,325,326],"ordenador":[527,620,664,681,782],"telefono":[487,528],"castillo":[483,698],"iglesia":[497,663,668],"puente":[821,839,888]};
+const CONCEPT_WORDS = {"perro":"perro","perros":"perro","perrito":"perro","perritos":"perro","cane":"perro","cani":"perro","cagnolino":"perro","dog":"perro","gato":"gato","gatos":"gato","gatito":"gato","gatitos":"gato","gatto":"gato","gatti":"gato","gattino":"gato","cat":"gato","pajaro":"pajaro","pajaros":"pajaro","ave":"pajaro","aves":"pajaro","uccello":"pajaro","uccelli":"pajaro","playa":"playa","playas":"playa","spiaggia":"playa","spiagge":"playa","arena":"playa","sabbia":"playa","mar":"mar","mare":"mar","costa":"mar","montana":"montana","montanas":"montana","montagna":"montana","montagne":"montana","monte":"montana","volcan":"montana","vulcano":"montana","valle":"montana","lago":"lago","laghi":"lago","lagos":"lago","nieve":"nieve","neve":"nieve","esqui":"nieve","sci":"nieve","coche":"coche","coches":"coche","auto":"coche","automobile":"coche","macchina":"coche","carro":"coche","camper":"camper","autocaravana":"camper","caravana":"camper","furgoneta":"camper","furgon":"camper","furgone":"camper","van":"camper","roulotte":"camper","tienda":"tienda","campana":"tienda","camping":"tienda","campeggio":"tienda","tenda":"tienda","moto":"moto","motos":"moto","motocicleta":"moto","scooter":"moto","vespa":"moto","motorino":"moto","bici":"bicicleta","bicicleta":"bicicleta","bicicletas":"bicicleta","bicicletta":"bicicleta","barco":"barco","barcos":"barco","barca":"barco","barche":"barco","nave":"barco","navi":"barco","velero":"barco","lancha":"barco","avion":"avion","aviones":"avion","aereo":"avion","aerei":"avion","tren":"tren","trenes":"tren","treno":"tren","treni":"tren","comida":"comida","comidas":"comida","plato":"comida","platos":"comida","cibo":"comida","piatto":"comida","piatti":"comida","pizza":"pizza","pizzas":"pizza","helado":"helado","helados":"helado","gelato":"helado","gelati":"helado","vino":"vino","vinos":"vino","vini":"vino","cafe":"cafe","caffe":"cafe","taza":"cafe","tazza":"cafe","flor":"flor","flores":"flor","fiore":"flor","fiori":"flor","caballo":"caballo","caballos":"caballo","cavallo":"caballo","cavalli":"caballo","vaca":"vaca","vacas":"vaca","mucca":"vaca","mucche":"vaca","toro":"vaca","pez":"pez","peces":"pez","pescado":"pez","pesce":"pez","pesci":"pez","mariposa":"mariposa","mariposas":"mariposa","farfalla":"mariposa","farfalle":"mariposa","ordenador":"ordenador","computadora":"ordenador","portatil":"ordenador","computer":"ordenador","telefono":"telefono","movil":"telefono","celular":"telefono","cellulare":"telefono","castillo":"castillo","castillos":"castillo","castello":"castillo","castelli":"castillo","palacio":"castillo","palazzo":"castillo","iglesia":"iglesia","iglesias":"iglesia","chiesa":"iglesia","chiese":"iglesia","puente":"puente","puentes":"puente","ponte":"puente","ponti":"puente"};
+
+listen("content-progress", (e) => { S.content = e.payload; });
+listen("content-done", async () => { S.content = await invoke("content_status").catch(() => S.content); if (S.contentWords?.length) applySearch(); });
+invoke("content_status").then((c) => { S.content = c; }).catch(() => {});
+
 // ---------- búsqueda ----------
 function normalize(s) {
   return s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
@@ -215,10 +223,24 @@ function matches(p, tokens) {
     return hay.includes(t);
   });
 }
-function applySearch() {
+let searchSeq = 0;
+async function applySearch() {
   const q = normalize($("search").value.trim());
-  const tokens = q.split(/\s+/).filter((t) => t && t !== "de");
-  S.shown = tokens.length ? S.photos.filter((p) => matches(p, tokens)) : S.photos;
+  const tokens = q.split(/\s+/).filter((t) => t && t !== "de" && t !== "di");
+  const seq = ++searchSeq;
+  // Palabras como «gato» o «playa»: fotos donde sale eso.
+  const content = new Map();
+  for (const t of tokens) {
+    const c = CONCEPT_WORDS[t];
+    if (!c) continue;
+    const ids = await invoke("content_search", { labels: CONCEPT_LABELS[c] }).catch(() => []);
+    content.set(t, new Set(ids));
+  }
+  if (seq !== searchSeq) return;  // ya se escribió otra cosa
+  S.contentWords = [...content.keys()];
+  S.shown = tokens.length
+    ? S.photos.filter((p) => tokens.every((t) => (content.has(t) && content.get(t).has(p.id)) || matches(p, [t])))
+    : S.photos;
   renderView();
   queueVideoThumbs(S.shown);
 }
@@ -358,6 +380,10 @@ function renderView() {
     ));
   }
   if (!S.shown.length) {
+    if (S.contentWords?.length && S.content && S.content.done < S.content.total) {
+      return v.append(el("div", { class: "empty" }, el("h2", {}, "Todavía estoy mirando tus fotos"),
+        el("p", {}, `Para encontrar «${S.contentWords.join(", ")}» la app revisa qué sale en cada foto, sin internet. Llevo ${S.content.done} de ${S.content.total}. Vuelve a buscar en un rato.`)));
+    }
     return v.append(el("div", { class: "empty" }, el("h2", {}, "No hay resultados"),
       el("p", {}, $("search").value ? "Prueba con otro nombre, un año (2025) o un mes (agosto 2025)." : "Esta unidad todavía no tiene fotos en el catálogo.")));
   }
@@ -2041,6 +2067,7 @@ listen("scan-done", async (e) => {
   setScanning(false);
   await loadOverview();
   await loadPhotos();
+  invoke("content_start").catch(() => {});
   if (error) return toast(`No se pudo terminar: ${error}`, 8000);
   const sum = (k) => reports.reduce((a, r) => a + r[k], 0);
   const parts = [];
@@ -2206,5 +2233,6 @@ document.addEventListener("keydown", (e) => {
   await checkDrives();
   setInterval(checkDrives, 4000);
   await checkLowSpace();
+  invoke("content_start").catch(() => {});
   setInterval(checkLowSpace, 10 * 60 * 1000);
 })();

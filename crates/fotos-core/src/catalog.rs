@@ -230,6 +230,17 @@ CREATE TABLE IF NOT EXISTS my_album_photos (
     PRIMARY KEY (album_id, photo_id)
 );
 
+CREATE TABLE IF NOT EXISTS photo_tags (
+    photo_id INTEGER NOT NULL,         -- qué sale en la foto (clases de ImageNet)
+    label    INTEGER NOT NULL,
+    score    REAL NOT NULL,
+    PRIMARY KEY (photo_id, label)
+);
+CREATE INDEX IF NOT EXISTS photo_tags_label ON photo_tags (label);
+CREATE TABLE IF NOT EXISTS content_done (
+    photo_id INTEGER PRIMARY KEY       -- fotos ya analizadas
+);
+
 CREATE TABLE IF NOT EXISTS sent_pc (
     hash    TEXT PRIMARY KEY,          -- fotos ya guardadas en el ordenador
     at      TEXT NOT NULL DEFAULT (datetime('now'))
@@ -251,6 +262,8 @@ impl Catalog {
             std::fs::create_dir_all(dir)?;
         }
         let conn = Connection::open(path)?;
+        // Varias tareas (escaneo, análisis de contenido…) usan el catálogo a la vez.
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
         Ok(Self { conn })
@@ -1166,6 +1179,52 @@ impl Catalog {
     pub fn document_ids(&self, threshold: f64) -> Result<Vec<i64>> {
         let mut st = self.conn.prepare("SELECT id FROM photos WHERE doc_score >= ?1 AND private = 0")?;
         let rows = st.query_map([threshold], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    // ---------- qué sale en la foto ----------
+
+    /// Fotos y vídeos con miniatura que aún no se han analizado (hasta `limit`).
+    pub fn photos_without_content(&self, limit: usize) -> Result<Vec<(i64, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, thumb FROM photos WHERE thumb IS NOT NULL
+             AND id NOT IN (SELECT photo_id FROM content_done) ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn set_content(&self, id: i64, tags: &[(u16, f32)]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM photo_tags WHERE photo_id = ?1", [id])?;
+        for (l, s) in tags {
+            tx.execute("INSERT OR REPLACE INTO photo_tags (photo_id, label, score) VALUES (?1, ?2, ?3)", params![id, *l as i64, *s as f64])?;
+        }
+        tx.execute("INSERT OR IGNORE INTO content_done (photo_id) VALUES (?1)", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// (analizadas, total con miniatura)
+    pub fn content_progress(&self) -> Result<(i64, i64)> {
+        Ok(self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM content_done d JOIN photos p ON p.id = d.photo_id),
+                    (SELECT COUNT(*) FROM photos WHERE thumb IS NOT NULL)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    /// Fotos en las que sale alguna de estas clases.
+    pub fn photos_with_labels(&self, labels: &[u16], min_score: f32) -> Result<Vec<i64>> {
+        if labels.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = labels.iter().map(|l| l.to_string()).collect::<Vec<_>>().join(",");
+        let mut st = self.conn.prepare(&format!(
+            "SELECT photo_id FROM photo_tags WHERE label IN ({list}) GROUP BY photo_id HAVING SUM(score) >= ?1"
+        ))?;
+        let rows = st.query_map([min_score as f64], |r| r.get(0))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 

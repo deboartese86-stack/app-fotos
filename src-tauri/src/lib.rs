@@ -21,6 +21,8 @@ struct AppState {
     pin_fails: Mutex<(u32, Option<std::time::Instant>)>,
     /// Ordenador: recepción de fotos del teléfono activa.
     receiver: Mutex<Option<fotos_core::transfer::Receiver>>,
+    /// Análisis de «qué sale en la foto» en marcha.
+    content_running: Arc<AtomicBool>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -878,6 +880,70 @@ async fn documents(state: State<'_, AppState>) -> CmdResult<Vec<i64>> {
     .map_err(err)?
 }
 
+// ---------- qué sale en la foto (gato, perro, playa…) ----------
+
+#[derive(Clone, Serialize)]
+struct ContentStatus {
+    done: i64,
+    total: i64,
+    running: bool,
+}
+
+/// Analiza en segundo plano las fotos que aún no se han mirado. Se pausa
+/// mientras hay un escaneo u otra tarea en curso.
+#[tauri::command]
+fn content_start(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
+    if state.content_running.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let data_dir = state.data_dir.clone();
+    let running = state.content_running.clone();
+    let busy = state.scanning.clone();
+    std::thread::spawn(move || {
+        let work = || -> Result<(), String> {
+            let cat = Catalog::open(&paths::catalog_path(&data_dir)).map_err(err)?;
+            let mut tagger: Option<fotos_core::content::Tagger> = None;
+            loop {
+                while busy.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                let batch = cat.photos_without_content(32).map_err(err)?;
+                if batch.is_empty() {
+                    break;
+                }
+                if tagger.is_none() {
+                    tagger = Some(fotos_core::content::Tagger::new().map_err(err)?);
+                }
+                let t = tagger.as_ref().unwrap();
+                for (id, thumb) in batch {
+                    let tags = image::open(&thumb).ok().and_then(|img| t.tags(&img).ok()).unwrap_or_default();
+                    cat.set_content(id, &tags).map_err(err)?;
+                }
+                if let Ok((done, total)) = cat.content_progress() {
+                    let _ = app.emit("content-progress", ContentStatus { done, total, running: true });
+                }
+            }
+            Ok(())
+        };
+        let r = work();
+        running.store(false, Ordering::SeqCst);
+        let _ = app.emit("content-done", r.err());
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn content_status(state: State<AppState>) -> CmdResult<ContentStatus> {
+    let (done, total) = state.catalog.lock().unwrap().content_progress().map_err(err)?;
+    Ok(ContentStatus { done, total, running: state.content_running.load(Ordering::SeqCst) })
+}
+
+#[tauri::command]
+fn content_search(state: State<AppState>, labels: Vec<u16>) -> CmdResult<Vec<i64>> {
+    let labels: Vec<u16> = labels.into_iter().filter(|l| *l < 1000).take(200).collect();
+    state.catalog.lock().unwrap().photos_with_labels(&labels, 0.2).map_err(err)
+}
+
 #[derive(Clone, Serialize)]
 struct ExportDone {
     copied: usize,
@@ -1089,10 +1155,14 @@ pub fn run() {
                 private_open: AtomicBool::new(false),
                 pin_fails: Mutex::new((0, None)),
                 receiver: Mutex::new(None),
+                content_running: Arc::new(AtomicBool::new(false)),
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            content_start,
+            content_status,
+            content_search,
             overview,
             timeline,
             locations,

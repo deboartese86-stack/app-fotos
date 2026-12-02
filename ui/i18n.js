@@ -362,6 +362,8 @@ const IT = {
   "El PIN actual no es correcto.": "Il PIN attuale non è corretto.",
   "El código no es correcto.": "Il codice non è corretto.",
   "Sí": "Sì",
+  "Añadir más carpetas": "Aggiungi altre cartelle",
+  "¿Faltan carpetas? Añade todo el teléfono o la tarjeta SD: se verán todas las carpetas con fotos.": "Mancano cartelle? Aggiungi tutto il telefono o la scheda SD: vedrai tutte le cartelle con foto.",
 };
 
 // Textos con números o nombres dentro.

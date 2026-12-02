@@ -728,16 +728,20 @@ function renderFolders(v) {
       el("div", { class: "fthumb" }, f.cover ? el("img", { src: fileSrc(f.cover), loading: "lazy", alt: "" }) : icon(ICON.folder)),
       el("div", { class: "grow" },
         el("div", { class: "fname" }, f.folder.split("/").pop() || f.volume_label),
+        el("div", { class: "fcount" }, `${f.count} foto${f.count === 1 ? "" : "s"}`,
+          f.folder.includes("/") ? ` · ${f.folder.split("/").slice(-2, -1)[0]}` : ""),
         el("div", { class: "fpath" }, f.full_path)),
-      el("span", { class: "muted" }, `${f.count} foto${f.count === 1 ? "" : "s"}`),
       el("button", { class: "btn small ghost", onclick: (e) => { e.preventDefault(); openFolders([f]); } }, "Abrir"),
       el("button", { class: "gdelete", disabled: !f.connected, title: "Eliminar todas las fotos de esta carpeta",
         onclick: async (e) => {
           e.preventDefault();
           const ids = await invoke("folder_file_ids", { folders: [[f.volume_id, f.folder]], photoIds: null });
           if (await deleteFlow([], ids, f.count)) { S.folders = await invoke("folders"); renderView(); }
-        } }, icon("M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"), "Eliminar carpeta")));
+        } }, icon("M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"), el("span", { class: "lbl" }, "Eliminar carpeta"))));
   }
+  if (isMobile()) v.append(el("div", { class: "more-folders" },
+    el("p", { class: "muted" }, "¿Faltan carpetas? Añade todo el teléfono o la tarjeta SD: se verán todas las carpetas con fotos."),
+    el("button", { class: "btn", onclick: () => safe(pickMobile) }, "Añadir más carpetas")));
   refresh();
 }
 

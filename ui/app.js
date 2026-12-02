@@ -71,9 +71,11 @@ const ICON = {
 };
 
 // ---------- fechas en español ----------
-const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
-const fmtDay = new Intl.DateTimeFormat("es-ES", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
-const fmtFull = new Intl.DateTimeFormat("es-ES", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const MESES = LANG === "it"
+  ? ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"]
+  : ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+const fmtDay = new Intl.DateTimeFormat(LOCALE, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+const fmtFull = new Intl.DateTimeFormat(LOCALE, { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
 const parseDate = (s) => (s ? new Date(s) : null); // "YYYY-MM-DDTHH:MM:SS" = hora local
 const ymd = (s) => (s || "").slice(0, 10);
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -469,7 +471,7 @@ function renderByDate(v, onDay) {
       month = mKey;
       const mIds = byMonth.get(mKey);
       monthEl = el("section", { class: "month" },
-        el("h2", {}, groupCheck(mIds, "Seleccionar todo el mes"), d ? `${cap(MESES[d.getMonth()])} de ${d.getFullYear()}` : "Sin fecha",
+        el("h2", {}, groupCheck(mIds, "Seleccionar todo el mes"), d ? `${cap(MESES[d.getMonth()])}${LANG === "it" ? "" : " de"} ${d.getFullYear()}` : "Sin fecha",
           groupDelete(mIds, "Eliminar mes")));
       v.append(monthEl);
       day = null;
@@ -1479,6 +1481,8 @@ function renderTools(v) {
     card(ICON.lock, "Carpeta privada", S.priv?.has_pin ? "Protegida con tu PIN" : "Esconde fotos con un PIN", () => go({ kind: "privada" })),
     isMobile() ? card("M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z", "Papelera",
       sp && sp.trash_count ? `${sp.trash_count} fotos · se borran solas a los 30 días` : "Fotos eliminadas en los últimos 30 días", () => go({ kind: "papelera" })) : null,
+    card("M12.87 15.07l-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z",
+      "Idioma", LANG === "it" ? "Italiano" : "Español", () => safe(chooseLanguage)),
     card("M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z", "Personas", "Agrupar por caras (próximamente)", () => go({ kind: "personas" })),
   ];
   v.append(el("div", { class: "section-head" }, el("h1", {}, "Herramientas")),
@@ -1490,6 +1494,15 @@ function renderTools(v) {
         vol.connected ? `${vol.photo_count} fotos` : "No conectada", () => go({ kind: "unidad", id: vol.id })))));
   }
   v.append(el("p", { class: "hint", style: "margin-top:24px" }, $("version").textContent || ""));
+}
+
+// ---------- idioma de la interfaz ----------
+async function chooseLanguage() {
+  const l = await choose("Idioma / Lingua", [
+    { icon: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm6.9 6h-2.9a15.7 15.7 0 0 0-1.4-3.6A8 8 0 0 1 18.9 8zM12 4c.8 1.2 1.5 2.5 1.9 4h-3.8c.4-1.4 1.1-2.8 1.9-4zM4.3 14a8.2 8.2 0 0 1 0-4h3.4a16.5 16.5 0 0 0 0 4H4.3zm.8 2h3a15.7 15.7 0 0 0 1.3 3.6A8 8 0 0 1 5.1 16zm3-8h-3a8 8 0 0 1 4.3-3.6C8.8 5.5 8.4 6.7 8.1 8zM12 20c-.8-1.2-1.5-2.5-1.9-4h3.8c-.4 1.4-1.1 2.8-1.9 4zm2.3-6H9.7a14.7 14.7 0 0 1 0-4h4.6a14.7 14.7 0 0 1 0 4zm.3 5.6c.6-1.1 1.1-2.3 1.4-3.6h2.9a8 8 0 0 1-4.3 3.6zm1.8-5.6a16.5 16.5 0 0 0 0-4h3.4a8.2 8.2 0 0 1 0 4h-3.4z", label: "Español", sub: "", value: "es" },
+    { icon: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z", label: "Italiano", sub: "", value: "it" },
+  ], "");
+  if (l && l !== LANG) setLang(l);
 }
 
 // ---------- exportar un álbum (copia; las fotos no se mueven) ----------
@@ -1532,7 +1545,7 @@ listen("export-done", async (e) => {
 // ---------- aviso de poco espacio ----------
 async function checkLowSpace() {
   const low = await invoke("low_space").catch(() => []);
-  if (!low.length) return;
+  if (!low?.length) return;
   const list = pendingBanners.filter((b) => !b.key.startsWith("low-"));
   for (const l of low) {
     list.push({ key: `low-${l.label}`, text: `Queda poco espacio en «${l.label}»: ${fmtSize(l.free)} libres.`,

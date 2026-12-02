@@ -18,14 +18,54 @@ import org.json.JSONArray
 import java.io.File
 
 class MainActivity : TauriActivity() {
+  /** Foto o vídeo abierto desde otra app («Abrir con App Fotos»), copiado a la caché. */
+  @Volatile var openedFile: String? = null
+
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     webView.addJavascriptInterface(AppFotosBridge(this), "AppFotosAndroid")
   }
+
+  override fun onCreate(savedInstanceState: android.os.Bundle?) {
+    super.onCreate(savedInstanceState)
+    handleView(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    handleView(intent)
+  }
+
+  private fun handleView(i: Intent?) {
+    if (i?.action != Intent.ACTION_VIEW) return
+    val uri = i.data ?: return
+    Thread {
+      try {
+        val type = contentResolver.getType(uri) ?: i.type ?: ""
+        val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "jpg"
+        val dir = File(cacheDir, "abiertas")
+        dir.mkdirs()
+        dir.listFiles()?.forEach { it.delete() }
+        val out = File(dir, "abierta-" + System.currentTimeMillis() + "." + ext)
+        contentResolver.openInputStream(uri)?.use { input -> out.outputStream().use { input.copyTo(it) } }
+        openedFile = out.absolutePath
+      } catch (e: Exception) {
+        openedFile = null
+      }
+    }.start()
+  }
 }
 
 /** Lo que la app web necesita de Android: permiso de archivos, compartir y avisar a la galería. */
-class AppFotosBridge(private val act: Activity) {
+class AppFotosBridge(private val act: MainActivity) {
+  /** Devuelve (una sola vez) la foto abierta desde otra app, o "" si no hay. */
+  @JavascriptInterface
+  fun takeOpenedFile(): String {
+    val f = act.openedFile ?: return ""
+    act.openedFile = null
+    return f
+  }
+
   @JavascriptInterface
   fun hasAllFilesAccess(): Boolean =
     if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
@@ -60,7 +100,11 @@ class AppFotosBridge(private val act: Activity) {
       Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
     }
     val first = arr.getString(0).lowercase()
-    intent.type = if (uris.size == 1 && (first.endsWith(".mp4") || first.endsWith(".3gp") || first.endsWith(".mov"))) "video/*" else "image/*"
+    intent.type = when {
+      first.endsWith(".zip") -> "application/zip"
+      uris.size == 1 && (first.endsWith(".mp4") || first.endsWith(".3gp") || first.endsWith(".mov")) -> "video/*"
+      else -> "image/*"
+    }
     intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     act.runOnUiThread { act.startActivity(Intent.createChooser(intent, "Compartir")) }
   }

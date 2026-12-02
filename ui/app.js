@@ -303,6 +303,7 @@ function renderView() {
     v.append(el("div", { class: "section-head" },
       el("button", { class: "btn ghost", onclick: () => go({ kind: "carpetas" }) }, "← Carpetas"),
       el("h1", {}, S.view.title),
+      S.photos.length ? el("button", { class: "btn small", onclick: () => zipFlow(S.photos.map((p) => p.id)) }, "Comprimir a ZIP") : null,
       S.photos.length ? groupDelete(S.photos.map((p) => p.id), "Eliminar toda la carpeta") : null));
   }
   if (S.view.kind === "mapa-sel") {
@@ -1444,6 +1445,62 @@ async function saveEdit() {
   window.addEventListener("resize", () => { if (!$("editor").hidden) editorDraw(); });
 })();
 
+// ---------- comprimir a ZIP ----------
+async function zipFlow(photoIds) {
+  if (!photoIds.length) return;
+  const now = new Date();
+  const fname = `Fotos ${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}.zip`;
+  let dest;
+  if (isMobile()) {
+    const roots = await invoke("storage_roots").catch(() => []);
+    const pick = await choose("¿Dónde guardo el ZIP?", roots.map((r) => ({
+      icon: r.removable ? ICON.sd : ICON.phone, label: r.label, sub: `Carpeta «Download/AppFotos ZIP»`, value: r.path,
+    })), `${photoIds.length} foto${photoIds.length > 1 ? "s" : ""}. Después podrás subirlo a Google Drive con «Compartir». Las fotos no se borran.`);
+    if (!pick) return;
+    dest = `${pick}/Download/AppFotos ZIP/${fname}`;
+  } else {
+    dest = await invoke("plugin:dialog|save", { options: { title: "Guardar ZIP", defaultPath: fname, filters: [{ name: "ZIP", extensions: ["zip"] }] } }).catch(() => null);
+    if (!dest) return;
+    if (!dest.toLowerCase().endsWith(".zip")) dest += ".zip";
+  }
+  await safe(async () => {
+    await invoke("zip_start", { photoIds, dest });
+    $("scanbar").hidden = false;
+    $("scan-title").textContent = "Comprimiendo…";
+    $("scan-detail").textContent = "";
+    $("scan-fill").style.width = "0";
+    $("btn-cancel").disabled = false;
+    $("btn-add").disabled = true;
+    clearSelection();
+  });
+}
+listen("zip-progress", (e) => {
+  const p = e.payload;
+  $("scan-title").textContent = p.total ? `Comprimiendo ${Math.min(p.done + 1, p.total)} de ${p.total}` : "Comprimiendo…";
+  $("scan-detail").textContent = p.current || "";
+  $("scan-fill").style.width = p.total ? `${(100 * p.done) / p.total}%` : "0";
+});
+listen("zip-done", async (e) => {
+  const { report: r, error } = e.payload;
+  setScanning(false);
+  if (error) return toast(`No se pudo crear el ZIP: ${error}`, 8000);
+  if (r.cancelled) return toast("Cancelado. No se ha creado el ZIP.");
+  mediaScan([r.path]);
+  const saved = r.bytes_in > r.bytes_out ? ` (ahorro: ${fmtSize(r.bytes_in - r.bytes_out)})` : "";
+  const paras = [
+    [`${r.files} archivos · ${fmtSize(r.bytes_out)}${saved}.`],
+    [r.path, "hint"],
+    r.skipped ? [`${r.skipped} no se incluyeron porque están en una unidad desconectada.`] : null,
+  ];
+  if (Android) {
+    if (await confirmDialog("ZIP creado", paras, "Compartir o subir a Drive", null, false)) {
+      try { Android.share(JSON.stringify([r.path])); } catch (err) { toast(String(err)); }
+    }
+  } else {
+    if (await confirmDialog("ZIP creado", paras, "Mostrar en el Explorador", null, false)) safe(() => invoke("reveal", { path: r.path }));
+  }
+});
+
 // ---------- carpeta privada (con PIN) ----------
 function pinInput() {
   const i = el("input", { class: "input pin", type: "password", inputmode: "numeric", autocomplete: "off", maxlength: "12" });
@@ -1829,6 +1886,7 @@ $("nav-backup").addEventListener("click", () => safe(backupFlow));
 $("nav-send").addEventListener("click", () => safe(() => sendFlow([])));
 $("nav-receive").addEventListener("click", () => safe(receiveFlow));
 $("sel-private").addEventListener("click", () => safe(selectionPrivate));
+$("sel-zip").addEventListener("click", () => safe(() => zipFlow([...S.selected])));
 $("sel-album").addEventListener("click", () => safe(selectionAlbum));
 $("sel-share").addEventListener("click", () => safe(() => share([...S.selected])));
 $("sel-move").addEventListener("click", () => safe(() => moveFlow([...S.selected])));
@@ -1874,6 +1932,26 @@ document.addEventListener("keydown", (e) => {
   S.platform = await invoke("platform").catch(() => "windows");
   document.body.classList.toggle("mobile", isMobile());
   if (isMobile()) {
+    // Foto abierta desde otra app («Abrir con App Fotos»).
+    const checkOpened = () => {
+      let f = "";
+      try { f = Android && Android.takeOpenedFile ? Android.takeOpenedFile() : ""; } catch {}
+      if (!f) return;
+      const isVid = /\.(mp4|3gp|webm|mkv|mov)$/i.test(f);
+      S.shown = [{ id: -1, name: "Foto abierta", kind: isVid ? "video" : "image", date: null, rotation: 0, thumb: null, offline: false, favorite: false, _path: f }];
+      S.viewerIndex = 0;
+      $("viewer").hidden = false;
+      $("v-media").replaceChildren(isVid ? el("video", { src: fileSrc(f), controls: true, autoplay: true }) : el("img", { src: fileSrc(f), alt: "" }));
+      $("v-title").textContent = "Foto abierta desde otra app";
+      $("v-prev").disabled = $("v-next").disabled = true;
+      ["v-fav", "v-share", "v-edit", "v-rotate", "v-delete", "v-info-toggle"].forEach((id) => ($(id).hidden = true));
+      const restore = new MutationObserver(() => {
+        if ($("viewer").hidden) { ["v-fav", "v-share", "v-edit", "v-rotate", "v-delete", "v-info-toggle"].forEach((id) => ($(id).hidden = false)); restore.disconnect(); safe(loadPhotos); }
+      });
+      restore.observe($("viewer"), { attributes: true });
+    };
+    [600, 1500, 3000].forEach((ms) => setTimeout(checkOpened, ms));
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(checkOpened, 400); });
     $("search").placeholder = "Buscar: 2025, agosto, Roma…";
     // Al volver de Ajustes (permiso), recargar.
     document.addEventListener("visibilitychange", () => { if (!document.hidden) safe(loadOverview); });

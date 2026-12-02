@@ -856,6 +856,42 @@ fn save_edited_copy(app: AppHandle, state: State<AppState>, request: tauri::ipc:
     Ok(dest.to_string_lossy().into_owned())
 }
 
+// ---------- comprimir a ZIP ----------
+
+#[derive(Clone, Serialize)]
+struct ZipDone {
+    report: Option<fotos_core::zipper::ZipReport>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+fn zip_start(app: AppHandle, state: State<AppState>, photo_ids: Vec<i64>, dest: String) -> CmdResult<()> {
+    if !dest.to_lowercase().ends_with(".zip") {
+        return Err("El archivo debe terminar en .zip".into());
+    }
+    if state.scanning.swap(true, Ordering::SeqCst) {
+        return Err("Espera a que termine la tarea en curso.".into());
+    }
+    state.cancel.store(false, Ordering::SeqCst);
+    let data_dir = state.data_dir.clone();
+    let scanning = state.scanning.clone();
+    let cancel = state.cancel.clone();
+    std::thread::spawn(move || {
+        let done = match Catalog::open(&paths::catalog_path(&data_dir)) {
+            Ok(cat) => match fotos_core::zipper::zip_photos(&cat, &photo_ids, Path::new(&dest), &cancel, |d, t, c| {
+                let _ = app.emit("zip-progress", fotos_core::moving::MoveProgress { done: d, total: t, current: c.to_string() });
+            }) {
+                Ok(r) => ZipDone { report: Some(r), error: None },
+                Err(e) => ZipDone { report: None, error: Some(e.to_string()) },
+            },
+            Err(e) => ZipDone { report: None, error: Some(e.to_string()) },
+        };
+        scanning.store(false, Ordering::SeqCst);
+        let _ = app.emit("zip-done", done);
+    });
+    Ok(())
+}
+
 // ---------- carpeta privada ----------
 
 #[derive(Serialize)]
@@ -1023,6 +1059,7 @@ pub fn run() {
             my_album_edit,
             read_original,
             save_edited_copy,
+            zip_start,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar App Fotos");

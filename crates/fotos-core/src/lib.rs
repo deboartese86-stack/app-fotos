@@ -22,6 +22,7 @@ pub mod space;
 pub mod thumbs;
 pub mod transfer;
 pub mod volume;
+pub mod zipper;
 
 pub use catalog::Catalog;
 pub use error::{Error, Result};

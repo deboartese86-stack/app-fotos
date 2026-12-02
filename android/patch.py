@@ -31,6 +31,20 @@ provider = """
 """
 if "appfotos_file_paths" not in s:
     s = s.replace("</application>", provider + "    </application>", 1)
+# «Abrir con App Fotos» para fotos y vídeos.
+view_filter = """
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+            </intent-filter>"""
+if "android.intent.action.VIEW" not in s:
+    i = s.index("<activity")
+    j = s.index("</activity>", i)
+    s = s[:j] + view_filter + "\n        " + s[j:]
+if 'android:launchMode' not in s:
+    s = s.replace("<activity", '<activity android:launchMode="singleTask"', 1)
 manifest.write_text(s)
 
 xml = gen / "res" / "xml"

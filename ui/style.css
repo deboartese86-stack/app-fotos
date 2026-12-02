@@ -414,3 +414,13 @@ body.mobile .desktop-only { display: none !important; }
 .editor { grid-template-columns: 1fr; }
 .editor > * { grid-area: auto; grid-column: 1; }
 .editor .viewer-top .btn:not(.primary) { color: #fff; background: #2a2a2a; border-color: #3a3a3a; }
+
+/* ---------- herramientas ---------- */
+.tool-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+.tool-card { display: flex; align-items: center; gap: 14px; text-align: left; border: 1px solid var(--border); background: var(--surface); border-radius: 14px; padding: 14px 16px; }
+.tool-card:hover { background: var(--accent-soft); }
+.tool-card .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tool-card strong { font-size: 15px; }
+.tool-icon { width: 42px; height: 42px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; flex: none; }
+.tools-sub { font-size: 16px; font-weight: 600; margin: 22px 0 10px; }
+body.mobile .sidebar #drives, body.mobile .sidebar .nav-title { display: none !important; }

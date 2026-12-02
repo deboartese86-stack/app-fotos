@@ -115,9 +115,11 @@ async function loadPhotos() {
     S.space = await invoke("space").catch(() => null);
     S.reviewTab ??= "espacio";
     S.sentIds = isMobile() ? await invoke("sent_photo_ids").catch(() => []) : [];
-    if (S.reviewTab === "capturas" || S.reviewTab === "videos" || S.reviewTab === "enpc") {
+    if (S.reviewTab === "documentos") S.docIds = await invoke("documents").catch(() => []);
+    if (["capturas", "videos", "enpc", "documentos"].includes(S.reviewTab)) {
       const all = await invoke("timeline", { volumeId: null });
-      const ids = new Set(S.reviewTab === "capturas" ? (S.space?.screenshots || []) : S.reviewTab === "enpc" ? S.sentIds : (S.space?.report.big_videos || []).map(([id]) => id));
+      const ids = new Set(S.reviewTab === "capturas" ? (S.space?.screenshots || []) : S.reviewTab === "enpc" ? S.sentIds
+        : S.reviewTab === "documentos" ? S.docIds : (S.space?.report.big_videos || []).map(([id]) => id));
       S.shown = all.filter((p) => ids.has(p.id));
       if (S.reviewTab === "videos") S.shown.sort((a, b) => b.size - a.size);
     } else {
@@ -126,6 +128,12 @@ async function loadPhotos() {
     return renderView();
   }
   const k = S.view.kind;
+  if (k === "herramientas") {
+    S.photos = []; S.shown = [];
+    S.priv = await invoke("private_status").catch(() => null);
+    S.space = await invoke("space").catch(() => null);
+    return renderView();
+  }
   if (k === "albumes" || k === "mialbum") {
     S.myAlbums = await invoke("my_albums");
     const all = await invoke("timeline", { volumeId: null });
@@ -227,8 +235,12 @@ function renderDrives() {
         el("span", { class: "sub" }, v.connected ? `${v.photo_count} fotos · ${v.mount_root}` : "Unidad desconectada")),
     ));
   }
+  const TOOL_VIEWS = ["herramientas", "revisar", "privada", "papelera", "personas"];
+  const sel = TOOL_VIEWS.includes(S.view.kind) ? "herramientas"
+    : S.view.kind === "mialbum" ? "albumes" : S.view.kind === "carpetas-sel" ? "carpetas"
+    : ["album", "mapa-sel"].includes(S.view.kind) ? "lugares" : S.view.kind === "recuerdo" ? "fotos" : S.view.kind;
   document.querySelectorAll(".nav[data-view]").forEach((b) =>
-    b.classList.toggle("active", b.dataset.view === S.view.kind));
+    b.classList.toggle("active", b.dataset.view === sel));
 }
 
 async function go(view) {
@@ -255,6 +267,7 @@ function renderView() {
 
   if (S.view.kind === "revisar") return renderReview(v);
   if (S.view.kind === "papelera") return renderTrash(v);
+  if (S.view.kind === "herramientas") return renderTools(v);
   if (S.view.kind === "albumes") return renderMyAlbums(v);
   if (S.view.kind === "mialbum") {
     const a = (S.myAlbums || []).find(([id]) => id === S.view.id);
@@ -263,6 +276,7 @@ function renderView() {
       el("button", { class: "btn ghost", onclick: () => go({ kind: "albumes" }) }, "← Álbumes"),
       el("h1", {}, a[1]),
       el("button", { class: "btn small", onclick: () => renameMyAlbum(a) }, "Cambiar nombre"),
+      S.photos.length ? el("button", { class: "btn small", onclick: () => exportAlbum(a[1], S.photos.map((p) => p.id)) }, "Exportar") : null,
       el("button", { class: "btn small ghost", onclick: () => deleteMyAlbum(a) }, "Borrar álbum")));
     if (!S.photos.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "Este álbum está vacío. Selecciona fotos en cualquier vista y pulsa «Añadir a álbum»."));
   }
@@ -749,14 +763,16 @@ function renderReview(v) {
       tab("borrosas", "Borrosas", R.blurry.length),
       tab("capturas", "Capturas de pantalla", sp ? sp.screenshots_count : 0),
       tab("videos", "Vídeos grandes", sp ? sp.big_videos.length : 0),
+      tab("documentos", "Documentos", S.docIds ? S.docIds.length : "…"),
       isMobile() ? tab("enpc", "Ya en el ordenador", (S.sentIds || []).length) : null),
   );
   if (S.reviewTab === "espacio") return renderSpace(v);
-  if (S.reviewTab === "capturas" || S.reviewTab === "videos" || S.reviewTab === "enpc") {
+  if (["capturas", "videos", "enpc", "documentos"].includes(S.reviewTab)) {
     const isCap = S.reviewTab === "capturas";
     const txt = {
       capturas: ["Muchas capturas son útiles, así que nunca se borran solas. Toca las que ya no necesites para seleccionarlas y pulsa «Eliminar».", "No hay capturas de pantalla."],
       videos: ["Vídeos de más de 100 MB, del más grande al más pequeño. Selecciona los que quieras eliminar o mover a otra unidad.", "No hay vídeos grandes."],
+      documentos: ["Fotos que parecen tickets, papeles o documentos, detectadas automáticamente (puede equivocarse). Selecciona para añadirlas a un álbum, comprimirlas o eliminarlas.", "No se han encontrado fotos de documentos."],
       enpc: ["Estas fotos ya tienen una copia en tu ordenador. Si necesitas espacio, selecciona las que quieras quitar del teléfono y pulsa «Eliminar».", "Todavía no has enviado fotos al ordenador."],
     }[S.reviewTab];
     v.append(el("p", { class: "hint" }, txt[0]));
@@ -1445,6 +1461,86 @@ async function saveEdit() {
   window.addEventListener("resize", () => { if (!$("editor").hidden) editorDraw(); });
 })();
 
+// ---------- herramientas ----------
+function renderTools(v) {
+  const sp = S.space?.report;
+  const card = (iconPath, title, text, onclick, extra) => el("button", { class: "tool-card", onclick },
+    el("span", { class: "tool-icon" }, icon(iconPath)),
+    el("span", { class: "grow" }, el("strong", {}, title), el("span", { class: "muted" }, text)), extra || null);
+  const T = [
+    card("M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z",
+      "Revisar y liberar espacio", sp ? `Repetidas, borrosas, capturas y vídeos grandes · ${fmtSize(sp.duplicates_bytes + sp.blurry_bytes + sp.screenshots_bytes)}` : "Repetidas, borrosas, capturas y vídeos grandes",
+      () => go({ kind: "revisar" })),
+    card("M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z",
+      "Copia de seguridad", isMobile() ? "Copia tus fotos a la tarjeta SD; solo lo nuevo" : "Copia tus fotos a un pendrive o disco; solo lo nuevo", () => safe(backupFlow)),
+    isMobile()
+      ? card("M20 18c1.1 0 2-.9 2-2V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z", "Enviar al ordenador", "Pasa las fotos al PC por el WiFi de casa", () => safe(() => sendFlow([])))
+      : card("M17 1H7a2 2 0 0 0-2 2v18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3a2 2 0 0 0-2-2zm0 18H7V5h10v14zm-5-3 4-4h-3V7h-2v5H8z", "Recibir del teléfono", "Guarda aquí las fotos del móvil por el WiFi de casa", () => safe(receiveFlow)),
+    card(ICON.lock, "Carpeta privada", S.priv?.has_pin ? "Protegida con tu PIN" : "Esconde fotos con un PIN", () => go({ kind: "privada" })),
+    isMobile() ? card("M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z", "Papelera",
+      sp && sp.trash_count ? `${sp.trash_count} fotos · se borran solas a los 30 días` : "Fotos eliminadas en los últimos 30 días", () => go({ kind: "papelera" })) : null,
+    card("M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z", "Personas", "Agrupar por caras (próximamente)", () => go({ kind: "personas" })),
+  ];
+  v.append(el("div", { class: "section-head" }, el("h1", {}, "Herramientas")),
+    el("p", { class: "muted" }, "Para comprimir a ZIP, mover a otra unidad o añadir a un álbum: selecciona fotos y usa los botones de arriba."),
+    el("div", { class: "tool-list" }, ...T.filter(Boolean)));
+  if (isMobile() && S.volumes.length) {
+    v.append(el("h2", { class: "tools-sub" }, "Almacenamiento"),
+      el("div", { class: "tool-list" }, ...S.volumes.map((vol) => card(vol.removable ? ICON.sd : ICON.phone, vol.label,
+        vol.connected ? `${vol.photo_count} fotos` : "No conectada", () => go({ kind: "unidad", id: vol.id })))));
+  }
+  v.append(el("p", { class: "hint", style: "margin-top:24px" }, $("version").textContent || ""));
+}
+
+// ---------- exportar un álbum (copia; las fotos no se mueven) ----------
+async function exportAlbum(name, ids) {
+  const how = await choose(`Exportar «${name}»`, [
+    { icon: ICON.folder, label: "Copiar a una carpeta", sub: "Una carpeta nueva con el nombre del álbum", value: "folder" },
+    { icon: "M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2zm-2 6h-2v2h2v2h-2v2h-2v-2h2v-2h-2v-2h2v-2h-2V8h2v2h2v2z", label: "Comprimir a ZIP", sub: "Un solo archivo, fácil de subir a Drive", value: "zip" },
+  ], `${ids.length} foto${ids.length > 1 ? "s" : ""}. Se hace una copia: el álbum y las fotos originales no cambian.`);
+  if (!how) return;
+  if (how === "zip") return zipFlow(ids);
+  let dest;
+  if (isMobile()) {
+    const roots = await invoke("storage_roots").catch(() => []);
+    const pick = await choose("¿Dónde la guardo?", roots.map((r) => ({ icon: r.removable ? ICON.sd : ICON.phone, label: r.label, sub: "Carpeta «Pictures/Álbumes»", value: r.path })));
+    if (!pick) return;
+    dest = `${pick}/Pictures/Álbumes`;
+  } else {
+    dest = await invoke("plugin:dialog|open", { options: { directory: true, multiple: false, title: "¿Dónde creo la carpeta del álbum?" } }).catch(() => null);
+    if (!dest) return;
+  }
+  await safe(async () => {
+    await invoke("export_start", { photoIds: ids, dest, name });
+    $("scanbar").hidden = false;
+    $("scan-title").textContent = "Exportando…";
+    $("scan-detail").textContent = "";
+    $("scan-fill").style.width = "0";
+    $("btn-add").disabled = true;
+  });
+}
+listen("export-done", async (e) => {
+  const d = e.payload;
+  setScanning(false);
+  if (d.error) return toast(`No se pudo exportar: ${d.error}`, 8000);
+  mediaScan([d.folder]);
+  const ok = await confirmDialog("Álbum exportado", [[`${d.copied} fotos copiadas${d.failed ? `, ${d.failed} fallaron` : ""}.`], [d.folder, "hint"]],
+    isMobile() ? "Aceptar" : "Abrir la carpeta", null, false);
+  if (ok && !isMobile()) safe(() => invoke("reveal", { path: d.folder }));
+});
+
+// ---------- aviso de poco espacio ----------
+async function checkLowSpace() {
+  const low = await invoke("low_space").catch(() => []);
+  if (!low.length) return;
+  const list = pendingBanners.filter((b) => !b.key.startsWith("low-"));
+  for (const l of low) {
+    list.push({ key: `low-${l.label}`, text: `Queda poco espacio en «${l.label}»: ${fmtSize(l.free)} libres.`,
+      actions: [["Liberar espacio", () => { S.dismissed.add(`low-${l.label}`); renderBanners(); S.reviewTab = "espacio"; go({ kind: "revisar" }); }, true]] });
+  }
+  renderBanners(list);
+}
+
 // ---------- comprimir a ZIP ----------
 async function zipFlow(photoIds) {
   if (!photoIds.length) return;
@@ -1960,4 +2056,6 @@ document.addEventListener("keydown", (e) => {
   await safe(loadPhotos);
   await checkDrives();
   setInterval(checkDrives, 4000);
+  await checkLowSpace();
+  setInterval(checkLowSpace, 10 * 60 * 1000);
 })();

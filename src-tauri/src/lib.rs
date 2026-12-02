@@ -856,6 +856,81 @@ fn save_edited_copy(app: AppHandle, state: State<AppState>, request: tauri::ipc:
     Ok(dest.to_string_lossy().into_owned())
 }
 
+// ---------- documentos, exportar álbum, aviso de espacio ----------
+
+/// Fotos que parecen documentos (tickets, papeles, DNI…). Calcula las que faltan
+/// a partir de las miniaturas (rápido; las fotos originales no se leen).
+#[tauri::command]
+async fn documents(state: State<'_, AppState>) -> CmdResult<Vec<i64>> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<Vec<i64>> {
+        let cat = Catalog::open(&paths::catalog_path(&data_dir)).map_err(err)?;
+        for (id, thumb) in cat.photos_without_doc_score().map_err(err)? {
+            let score = image::open(&thumb).map(|i| fotos_core::thumbs::document_score(&i)).unwrap_or(0.0);
+            cat.set_doc_score(id, score).map_err(err)?;
+        }
+        cat.document_ids(fotos_core::thumbs::DOC_THRESHOLD).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[derive(Clone, Serialize)]
+struct ExportDone {
+    copied: usize,
+    failed: usize,
+    folder: String,
+    error: Option<String>,
+}
+
+/// Copia las fotos (p. ej. de un álbum) a una carpeta nueva dentro de `dest`.
+#[tauri::command]
+fn export_start(app: AppHandle, state: State<AppState>, photo_ids: Vec<i64>, dest: String, name: String) -> CmdResult<()> {
+    if state.scanning.swap(true, Ordering::SeqCst) {
+        return Err("Espera a que termine la tarea en curso.".into());
+    }
+    state.cancel.store(false, Ordering::SeqCst);
+    let data_dir = state.data_dir.clone();
+    let scanning = state.scanning.clone();
+    let cancel = state.cancel.clone();
+    std::thread::spawn(move || {
+        let done = match Catalog::open(&paths::catalog_path(&data_dir)).map_err(err).and_then(|cat| {
+            fotos_core::backup::export_photos(&cat, &photo_ids, Path::new(&dest), &name, &cancel, |p| {
+                let _ = app.emit("backup-progress", p);
+            })
+            .map_err(err)
+        }) {
+            Ok((c, f, folder)) => ExportDone { copied: c, failed: f.len(), folder, error: None },
+            Err(e) => ExportDone { copied: 0, failed: 0, folder: String::new(), error: Some(e) },
+        };
+        scanning.store(false, Ordering::SeqCst);
+        let _ = app.emit("export-done", done);
+    });
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct LowSpace {
+    label: String,
+    free: u64,
+}
+
+/// Unidades conectadas con poco espacio libre (menos de 2 GB o del 8 %).
+#[tauri::command]
+fn low_space(state: State<AppState>) -> Vec<LowSpace> {
+    state
+        .volumes
+        .connected()
+        .into_iter()
+        .filter_map(|v| {
+            let free = fotos_core::space::available(&v.mount_root)?;
+            let total = fotos_core::space::total(&v.mount_root).unwrap_or(0);
+            let low = free < 2 * 1024 * 1024 * 1024 || (total > 0 && free * 100 < total * 8);
+            low.then_some(LowSpace { label: v.label, free })
+        })
+        .collect()
+}
+
 // ---------- comprimir a ZIP ----------
 
 #[derive(Clone, Serialize)]
@@ -1060,6 +1135,9 @@ pub fn run() {
             read_original,
             save_edited_copy,
             zip_start,
+            documents,
+            export_start,
+            low_space,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar App Fotos");

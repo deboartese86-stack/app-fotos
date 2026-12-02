@@ -191,3 +191,54 @@ fn copy_one(it: &Item, root: &Path) -> std::result::Result<String, String> {
     fs::rename(&tmp, &dest).map_err(|x| fail(x.to_string()))?;
     Ok(format!("{}/{}", it.sub, name))
 }
+
+/// Exporta fotos elegidas (p. ej. un álbum) COPIÁNDOLAS a `dest/<nombre>`.
+/// Devuelve (copiadas, fallidas, carpeta final).
+pub fn export_photos(
+    cat: &Catalog,
+    photo_ids: &[i64],
+    dest: &Path,
+    folder_name: &str,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(&BackupProgress),
+) -> Result<(usize, Vec<(String, String)>, String)> {
+    let clean: String = folder_name
+        .chars()
+        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect::<String>()
+        .trim()
+        .trim_end_matches('.')
+        .to_string();
+    let clean = if clean.is_empty() { "Álbum".to_string() } else { clean };
+    let mut root = dest.join(&clean);
+    let mut n = 2;
+    while root.exists() {
+        root = dest.join(format!("{clean} ({n})"));
+        n += 1;
+    }
+    fs::create_dir_all(&root)?;
+    let mut items = Vec::new();
+    for &id in photo_ids {
+        let Some(p) = cat.photo_row_any(id)? else { continue };
+        if let Some(l) = cat.locations(id)?.into_iter().find(|l| l.connected && Path::new(&l.full_path).is_file()) {
+            let size = fs::metadata(&l.full_path).map(|m| m.len()).unwrap_or(0);
+            let name = l.rel_path.rsplit('/').next().unwrap_or(&l.rel_path).to_string();
+            items.push(Item { hash: p.hash, src: PathBuf::from(l.full_path), size, sub: String::new(), name });
+        }
+    }
+    let total = items.len();
+    let mut copied = 0;
+    let mut failed = Vec::new();
+    for (i, it) in items.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        on_progress(&BackupProgress { done: i, total, current: it.name.clone() });
+        match copy_one(it, &root) {
+            Ok(_) => copied += 1,
+            Err(e) => failed.push((it.src.to_string_lossy().into_owned(), e)),
+        }
+    }
+    on_progress(&BackupProgress { done: total, total, current: String::new() });
+    Ok((copied, failed, root.to_string_lossy().into_owned()))
+}

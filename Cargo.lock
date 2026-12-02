@@ -52,6 +52,7 @@ name = "app-fotos"
 version = "0.1.0"
 dependencies = [
  "fotos-core",
+ "image",
  "serde",
  "serde_json",
  "tauri",

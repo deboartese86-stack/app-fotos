@@ -1136,6 +1136,26 @@ impl Catalog {
         Ok(out)
     }
 
+    // ---------- fotos de documentos ----------
+
+    /// Fotos con miniatura que aún no tienen puntuación de «documento».
+    pub fn photos_without_doc_score(&self) -> Result<Vec<(i64, String)>> {
+        let mut st = self.conn.prepare("SELECT id, thumb FROM photos WHERE kind = 'image' AND doc_score IS NULL AND thumb IS NOT NULL")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn set_doc_score(&self, id: i64, score: f64) -> Result<()> {
+        self.conn.execute("UPDATE photos SET doc_score = ?2 WHERE id = ?1", params![id, score])?;
+        Ok(())
+    }
+
+    pub fn document_ids(&self, threshold: f64) -> Result<Vec<i64>> {
+        let mut st = self.conn.prepare("SELECT id FROM photos WHERE doc_score >= ?1 AND private = 0")?;
+        let rows = st.query_map([threshold], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     // ---------- enviadas al ordenador ----------
 
     pub fn mark_sent(&self, hash: &str) -> Result<()> {
@@ -1358,6 +1378,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("place_checked", "INTEGER NOT NULL DEFAULT 0"),
         ("favorite", "INTEGER NOT NULL DEFAULT 0"),
         ("private", "INTEGER NOT NULL DEFAULT 0"),
+        ("doc_score", "REAL"),
     ] {
         if !cols.iter().any(|c| c == col) {
             conn.execute_batch(&format!("ALTER TABLE photos ADD COLUMN {col} {ty}"))?;

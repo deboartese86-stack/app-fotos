@@ -86,3 +86,67 @@ fn apply_orientation(img: DynamicImage, o: u32) -> DynamicImage {
         _ => img,
     }
 }
+
+
+/// Umbral a partir del cual una foto se considera «documento».
+pub const DOC_THRESHOLD: f64 = 0.5;
+
+/// Puntuación 0..1 de lo que se parece una foto a un papel, ticket o documento:
+/// mucho blanco/gris sin color y muchos bordes finos (letras).
+pub fn document_score(img: &image::DynamicImage) -> f64 {
+    let small = img.thumbnail(200, 200).to_rgb8();
+    let (w, h) = small.dimensions();
+    if w < 20 || h < 20 {
+        return 0.0;
+    }
+    let n = (w * h) as f64;
+    let mut paper = 0u32;
+    let mut colorful = 0u32;
+    let mut lum = vec![0f32; (w * h) as usize];
+    for (x, y, p) in small.enumerate_pixels() {
+        let [r, g, b] = p.0;
+        let mx = r.max(g).max(b) as i32;
+        let mn = r.min(g).min(b) as i32;
+        if mx - mn < 28 && mx > 150 {
+            paper += 1;
+        }
+        if mx - mn > 70 {
+            colorful += 1;
+        }
+        lum[(y * w + x) as usize] = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+    }
+    // Bordes horizontales fuertes y cortos: típicos del texto.
+    let mut edges = 0u32;
+    for y in 0..h {
+        for x in 1..w {
+            let d = (lum[(y * w + x) as usize] - lum[(y * w + x - 1) as usize]).abs();
+            if d > 60.0 {
+                edges += 1;
+            }
+        }
+    }
+    let paper_f = paper as f64 / n;
+    let color_f = colorful as f64 / n;
+    let edge_f = edges as f64 / n;
+    let s = 0.55 * (paper_f / 0.55).min(1.0) + 0.45 * (edge_f / 0.06).min(1.0) - 1.2 * color_f;
+    s.clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod doc_tests {
+    use super::*;
+
+    #[test]
+    fn papel_con_texto_vs_paisaje() {
+        // «Documento»: fondo blanco con líneas negras finas (como texto).
+        let doc = image::RgbImage::from_fn(400, 560, |x, y| {
+            let line = (y / 6) % 3 == 0 && (x / 3) % 4 != 0 && x > 30 && x < 370;
+            if line { image::Rgb([30, 30, 30]) } else { image::Rgb([235, 235, 230]) }
+        });
+        let land = image::RgbImage::from_fn(400, 300, |x, y| image::Rgb([(x / 2) as u8, 120 + (y / 4) as u8, 200 - (y / 3) as u8]));
+        let d = document_score(&image::DynamicImage::ImageRgb8(doc));
+        let l = document_score(&image::DynamicImage::ImageRgb8(land));
+        assert!(d >= DOC_THRESHOLD, "documento {d}");
+        assert!(l < DOC_THRESHOLD, "paisaje {l}");
+    }
+}

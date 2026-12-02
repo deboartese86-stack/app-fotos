@@ -1496,6 +1496,17 @@ function renderTools(v) {
   v.append(el("p", { class: "hint", style: "margin-top:24px" }, $("version").textContent || ""));
 }
 
+// ---------- teléfono: zonas tapadas por la cámara y las barras ----------
+function applyInsets() {
+  const A = window.AppFotosAndroid;
+  if (!A || !A.insets) return;
+  let v = {};
+  try { v = JSON.parse(A.insets() || "{}"); } catch {}
+  if (v.top === undefined) { setTimeout(applyInsets, 300); return; }  // la vista aún no está lista
+  const r = document.documentElement.style;
+  for (const k of ["top", "bottom", "left", "right"]) r.setProperty(`--inset-${k}`, `${Math.round(v[k] || 0)}px`);
+}
+
 // ---------- idioma de la interfaz ----------
 async function chooseLanguage() {
   const l = await choose("Idioma / Lingua", [
@@ -2040,6 +2051,8 @@ document.addEventListener("keydown", (e) => {
   invoke("version").then((v) => { if (v) $("version").textContent = `Versión ${v}`; }).catch(() => {});
   S.platform = await invoke("platform").catch(() => "windows");
   document.body.classList.toggle("mobile", isMobile());
+  applyInsets();
+  window.addEventListener("resize", () => setTimeout(applyInsets, 150));
   if (isMobile()) {
     // Foto abierta desde otra app («Abrir con App Fotos»).
     const checkOpened = () => {

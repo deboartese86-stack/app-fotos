@@ -23,6 +23,7 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    web = webView
     webView.addJavascriptInterface(AppFotosBridge(this), "AppFotosAndroid")
   }
 
@@ -42,15 +43,28 @@ class MainActivity : TauriActivity() {
       isAppearanceLightStatusBars = !dark
       isAppearanceLightNavigationBars = !dark
     }
-    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-      val t = androidx.core.view.WindowInsetsCompat.Type.systemBars() or
-        androidx.core.view.WindowInsetsCompat.Type.displayCutout() or
-        androidx.core.view.WindowInsetsCompat.Type.ime()
-      val b = insets.getInsets(t)
-      v.setPadding(b.left, b.top, b.right, b.bottom)
-      androidx.core.view.WindowInsetsCompat.CONSUMED
-    }
-    androidx.core.view.ViewCompat.requestApplyInsets(root)
+  }
+
+  @Volatile var web: WebView? = null
+
+  /**
+   * Cuánto tapan la cámara, la barra de estado y los botones del teléfono a la app,
+   * en píxeles CSS. Se calcula lo que de verdad se solapa con la vista web,
+   * así vale tanto si el teléfono dibuja la app bajo las barras como si no.
+   */
+  fun overlap(): String {
+    val w = web ?: return "{}"
+    val ins = androidx.core.view.ViewCompat.getRootWindowInsets(window.decorView) ?: return "{}"
+    val b = ins.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+      androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+    val loc = IntArray(2); w.getLocationInWindow(loc)
+    val winW = window.decorView.width; val winH = window.decorView.height
+    val d = resources.displayMetrics.density
+    val top = maxOf(0, b.top - loc[1])
+    val bottom = maxOf(0, (loc[1] + w.height) - (winH - b.bottom))
+    val left = maxOf(0, b.left - loc[0])
+    val right = maxOf(0, (loc[0] + w.width) - (winW - b.right))
+    return "{\"top\":${top / d},\"bottom\":${bottom / d},\"left\":${left / d},\"right\":${right / d}}"
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -80,6 +94,10 @@ class MainActivity : TauriActivity() {
 
 /** Lo que la app web necesita de Android: permiso de archivos, compartir y avisar a la galería. */
 class AppFotosBridge(private val act: MainActivity) {
+  /** Zonas tapadas por la cámara y las barras del teléfono (JSON en píxeles CSS). */
+  @JavascriptInterface
+  fun insets(): String = try { act.overlap() } catch (e: Exception) { "{}" }
+
   /** Devuelve (una sola vez) la foto abierta desde otra app, o "" si no hay. */
   @JavascriptInterface
   fun takeOpenedFile(): String {

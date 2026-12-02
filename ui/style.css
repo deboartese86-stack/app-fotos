@@ -36,7 +36,7 @@ html, body { height: 100%; margin: 0; }
 body {
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", Roboto, "Noto Sans", system-ui, sans-serif;
   display: grid;
   grid-template: "top top" 64px "side main" 1fr / 232px 1fr;
   overflow: hidden;
@@ -425,3 +425,16 @@ body.mobile .desktop-only { display: none !important; }
 .tool-icon { width: 42px; height: 42px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; flex: none; }
 .tools-sub { font-size: 16px; font-weight: 600; margin: 22px 0 10px; }
 body.mobile .sidebar #drives, body.mobile .sidebar .nav-title { display: none !important; }
+
+/* ---------- teléfono: no quedar debajo de la cámara ni de los botones del sistema ---------- */
+:root {
+  --inset-top: env(safe-area-inset-top, 0px); --inset-bottom: env(safe-area-inset-bottom, 0px);
+  --inset-left: env(safe-area-inset-left, 0px); --inset-right: env(safe-area-inset-right, 0px);
+}
+html, body { box-sizing: border-box; }
+body, .viewer, .editor, .modal-back {
+  padding-top: var(--inset-top); padding-bottom: var(--inset-bottom);
+  padding-left: var(--inset-left); padding-right: var(--inset-right);
+}
+.viewer, .editor { box-sizing: border-box; }
+.scanbar, .toast { margin-bottom: var(--inset-bottom); }

@@ -230,20 +230,54 @@ function sortBar() {
     class: `seg${S.sortBy === id ? " on" : ""}`,
     onclick: () => { S.sortBy = id; try { localStorage.setItem("ordenar", id); } catch {} loadPhotos(); },
   }, label);
-  return el("div", { class: "sortbar" }, el("span", { class: "muted" }, "Ordenar por"), b("fecha", "Fecha"), b("lugar", "Lugar"));
+  return el("div", { class: "sortbar" }, el("span", { class: "muted" }, "Ordenar por"), b("fecha", "Fecha"), b("lugar", "Lugar"),
+    el("span", { class: "grow" }),
+    el("button", { class: "btn small", onclick: () => {
+      const all = S.shown.map((p) => p.id);
+      const every = all.every((id) => S.selected.has(id));
+      all.forEach((id) => (every ? S.selected.delete(id) : S.selected.add(id)));
+      updateSelection();
+    } }, icon("M18 7l-1.4-1.4-6.3 6.3 1.4 1.4L18 7zm4.2-1.4L11.7 16.2 7.5 12l-1.4 1.4 5.6 5.6 12-12-1.4-1.4zM.4 13.4 6 19l1.4-1.4L1.8 12 .4 13.4z"),
+      `Seleccionar todo (${S.shown.length})`));
+}
+
+/// Círculo para seleccionar de una vez todas las fotos de un grupo (día, mes, lugar).
+function groupCheck(ids, title) {
+  const b = el("button", {
+    class: "gcheck", title, "aria-label": title,
+    onclick: (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const every = ids.every((id) => S.selected.has(id));
+      ids.forEach((id) => (every ? S.selected.delete(id) : S.selected.add(id)));
+      updateSelection();
+    },
+  }, icon("M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"));
+  b._ids = ids;
+  b.classList.toggle("on", ids.length > 0 && ids.every((id) => S.selected.has(id)));
+  return b;
 }
 
 /// Agrupa por mes y día. `onDay(dayKey, photosOfDay)` puede añadir botones al título del día.
 function renderByDate(v, onDay) {
   let month = null, day = null, grid = null, monthEl = null, count = null, n = 0, h3 = null;
+  const mKeyOf = (x) => { const dx = parseDate(x.date); return dx ? `${dx.getFullYear()}-${dx.getMonth()}` : "sin"; };
+  const byMonth = new Map(), byDay = new Map();
+  for (const x of S.shown) {
+    const mk = mKeyOf(x), dk = ymd(x.date) || "sin";
+    if (!byMonth.has(mk)) byMonth.set(mk, []);
+    if (!byDay.has(dk)) byDay.set(dk, []);
+    byMonth.get(mk).push(x.id);
+    byDay.get(dk).push(x.id);
+  }
   S.shown.forEach((p, i) => {
     const d = parseDate(p.date);
     const mKey = d ? `${d.getFullYear()}-${d.getMonth()}` : "sin";
     const dKey = ymd(p.date) || "sin";
     if (mKey !== month) {
       month = mKey;
+      const mIds = byMonth.get(mKey);
       monthEl = el("section", { class: "month" },
-        el("h2", {}, d ? `${cap(MESES[d.getMonth()])} de ${d.getFullYear()}` : "Sin fecha"));
+        el("h2", {}, groupCheck(mIds, "Seleccionar todo el mes"), d ? `${cap(MESES[d.getMonth()])} de ${d.getFullYear()}` : "Sin fecha"));
       v.append(monthEl);
       day = null;
     }
@@ -252,7 +286,8 @@ function renderByDate(v, onDay) {
       n = 0;
       count = el("span", { class: "count" });
       grid = el("div", { class: "grid" });
-      h3 = el("h3", {}, d ? cap(fmtDay.format(d)) : "", count);
+      const dIds = byDay.get(dKey);
+      h3 = el("h3", {}, groupCheck(dIds, "Seleccionar todo el día"), d ? cap(fmtDay.format(d)) : "", count);
       if (onDay) onDay(h3, dKey);
       monthEl.append(el("div", { class: "day" }, h3, grid));
     }
@@ -281,7 +316,7 @@ function renderByPlace(v) {
     const grid = el("div", { class: "grid" });
     for (const p of groups.get(k)) grid.append(tile(p, i++));
     v.append(el("section", { class: "month" },
-      el("h2", { class: "place-head" },
+      el("h2", { class: "place-head" }, groupCheck(groups.get(k).map((x) => x.id), "Seleccionar todo este lugar"),
         album ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); go({ kind: "album", id: album.id }); } }, album.name)
               : "Sin lugar",
         el("span", { class: "count" }, ` · ${groups.get(k).length}`)),
@@ -483,6 +518,8 @@ function updateSelection() {
   $("view").classList.toggle("selecting", n > 0);
   document.querySelectorAll(".tile[data-id]").forEach((t) =>
     t.classList.toggle("selected", S.selected.has(Number(t.dataset.id))));
+  document.querySelectorAll(".gcheck").forEach((b) =>
+    b.classList.toggle("on", b._ids.length > 0 && b._ids.every((id) => S.selected.has(id))));
 }
 
 // ---------- girar (solo en el catálogo) ----------

@@ -351,7 +351,10 @@ body.mobile .nav.mobile-only { display: flex !important; }
   .nav .grow { display: block !important; }
   .nav .grow > span:first-child { max-width: 72px; }
   .selbar { padding: 0 6px; gap: 4px; }
-  .selbar .btn { padding: 0 8px; }
+  .selbar { overflow-x: auto; }
+  .selbar .btn { padding: 0 9px; flex: none; }
+  .selbar .icon-btn { flex: none; }
+  .sortbar { flex-wrap: wrap; }
   .selbar .lbl { display: none; }
   .selbar strong { font-size: 15px; }
   :root { --row: 110px; }
@@ -378,3 +381,15 @@ body.mobile .nav.mobile-only { display: flex !important; }
 body.mobile .desktop-only { display: none !important; }
 .code-box { font-size: 40px; font-weight: 700; letter-spacing: .25em; text-align: center; color: var(--accent); margin: 10px 0; font-variant-numeric: tabular-nums; }
 .recv-count { text-align: center; font-size: 16px; margin-top: 8px; }
+
+/* ---------- mapa ---------- */
+.map-wrap { position: relative; }
+.map { width: 100%; height: min(70vh, 640px); background: #a9cfe8; border-radius: 14px; touch-action: none; cursor: grab; display: block; }
+.map .land { fill: #f4f1e8; stroke: #b9b2a0; stroke-linejoin: round; }
+.map .dot circle { fill: var(--accent); fill-opacity: .9; stroke: #fff; stroke-width: .06; vector-effect: non-scaling-stroke; }
+.map .dot { cursor: pointer; }
+.map .dot text { fill: #fff; text-anchor: middle; dominant-baseline: central; font-weight: 700; pointer-events: none; }
+.map-zoom { position: absolute; right: 10px; top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.map-zoom .btn { width: 40px; height: 40px; padding: 0; justify-content: center; font-size: 22px; }
+@media (prefers-color-scheme: dark) { .map { background: #1d3446; } .map .land { fill: #3a3f44; stroke: #5b6168; } }
+@media (max-width: 700px) { .map { height: 62vh; } }

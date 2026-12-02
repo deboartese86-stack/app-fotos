@@ -151,6 +151,15 @@ async function loadPhotos() {
     S.places = await invoke("places");
     S.albumOf = new Map(S.places.members.map(([a, p]) => [p, a]));
   }
+  if (k === "lugares" && S.placesTab === "mapa") {
+    S.mapPhotos = (await invoke("timeline", { volumeId: null })).filter((p) => p.lat != null && p.lon != null);
+    S.photos = []; S.shown = [];
+    return renderView();
+  }
+  if (k === "mapa-sel") {
+    S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => S.view.ids.includes(p.id));
+    return applySearch();
+  }
   if (k === "lugares" || k === "carpetas" || k === "personas") {
     if (k === "carpetas") S.folders = await invoke("folders");
     S.photos = [];
@@ -295,6 +304,11 @@ function renderView() {
       el("button", { class: "btn ghost", onclick: () => go({ kind: "carpetas" }) }, "← Carpetas"),
       el("h1", {}, S.view.title),
       S.photos.length ? groupDelete(S.photos.map((p) => p.id), "Eliminar toda la carpeta") : null));
+  }
+  if (S.view.kind === "mapa-sel") {
+    v.append(el("div", { class: "section-head" },
+      el("button", { class: "btn ghost", onclick: () => { S.placesTab = "mapa"; go({ kind: "lugares" }); } }, "← Mapa"),
+      el("h1", {}, S.view.title)));
   }
   if (S.view.kind === "recuerdo") {
     v.append(el("div", { class: "section-head" },
@@ -491,9 +505,103 @@ function renderByPlace(v) {
 }
 
 // ---------- lugares: álbumes virtuales ----------
+function placesTabs() {
+  const b = (id, label) => el("button", { class: `seg${(S.placesTab || "lista") === id ? " on" : ""}`,
+    onclick: () => { S.placesTab = id; loadPhotos(); } }, label);
+  return el("div", { class: "sortbar" }, b("lista", "Álbumes de viajes"), b("mapa", "Mapa"));
+}
+
+// ---------- mapa sin conexión ----------
+function renderMap(v) {
+  v.append(el("div", { class: "section-head" }, el("h1", {}, "Lugares")), placesTabs());
+  const P = S.mapPhotos || [];
+  if (!P.length) return v.append(el("p", { class: "muted" }, "Ninguna foto tiene ubicación GPS todavía."));
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.classList.add("map");
+  const land = document.createElementNS(NS, "path");
+  land.setAttribute("d", window.WORLD_PATH || "");
+  land.setAttribute("class", "land");
+  const dots = document.createElementNS(NS, "g");
+  svg.append(land, dots);
+  // Encuadre inicial: todas las fotos con margen.
+  const xs = P.map((p) => p.lon + 180), ys = P.map((p) => 90 - p.lat);
+  let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const pad = Math.max(2, (x1 - x0) * 0.25, (y1 - y0) * 0.25);
+  let vb = { x: x0 - pad, y: y0 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad };
+  const draw = () => {
+    const box = svg.getBoundingClientRect();
+    const ar = box.width && box.height ? box.width / box.height : 1.6;
+    // Mantener proporción de la pantalla.
+    if (vb.w / vb.h < ar) { const nw = vb.h * ar; vb.x -= (nw - vb.w) / 2; vb.w = nw; } else { const nh = vb.w / ar; vb.y -= (nh - vb.h) / 2; vb.h = nh; }
+    vb.w = Math.min(vb.w, 400); vb.h = Math.min(vb.h, 250);
+    svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+    land.setAttribute("stroke-width", vb.w / 800);
+    const cell = vb.w / 18;
+    const groups = new Map();
+    for (const p of P) {
+      const x = p.lon + 180, y = 90 - p.lat;
+      const k = `${Math.floor(x / cell)}|${Math.floor(y / cell)}`;
+      if (!groups.has(k)) groups.set(k, { xs: 0, ys: 0, list: [] });
+      const g = groups.get(k); g.xs += x; g.ys += y; g.list.push(p);
+    }
+    dots.replaceChildren();
+    for (const g of groups.values()) {
+      const cx = g.xs / g.list.length, cy = g.ys / g.list.length;
+      const rr = (vb.w / 70) * (1 + Math.min(1.2, Math.log10(g.list.length)));
+      const c = document.createElementNS(NS, "g");
+      c.setAttribute("class", "dot");
+      const circ = document.createElementNS(NS, "circle");
+      circ.setAttribute("cx", cx); circ.setAttribute("cy", cy); circ.setAttribute("r", rr);
+      const t = document.createElementNS(NS, "text");
+      t.setAttribute("x", cx); t.setAttribute("y", cy); t.setAttribute("font-size", rr * 0.9);
+      t.textContent = g.list.length;
+      c.append(circ, t);
+      const places = [...new Set(g.list.map((p) => p.place).filter(Boolean))];
+      c.addEventListener("click", (e) => { e.stopPropagation(); go({ kind: "mapa-sel", ids: g.list.map((p) => p.id), title: places.slice(0, 3).join(", ") || "Fotos en el mapa" }); });
+      dots.append(c);
+    }
+  };
+  const zoom = (f, cx, cy) => {
+    cx ??= vb.x + vb.w / 2; cy ??= vb.y + vb.h / 2;
+    const nw = Math.max(0.05, Math.min(400, vb.w * f)), nh = vb.h * (nw / vb.w);
+    vb = { x: cx - (cx - vb.x) * (nw / vb.w), y: cy - (cy - vb.y) * (nh / vb.h), w: nw, h: nh };
+    draw();
+  };
+  const toMap = (e) => { const b = svg.getBoundingClientRect(); return [vb.x + ((e.clientX - b.left) / b.width) * vb.w, vb.y + ((e.clientY - b.top) / b.height) * vb.h]; };
+  svg.addEventListener("wheel", (e) => { e.preventDefault(); const [x, y] = toMap(e); zoom(e.deltaY > 0 ? 1.25 : 0.8, x, y); }, { passive: false });
+  // Arrastrar y pellizcar.
+  const ptrs = new Map(); let lastDist = 0;
+  svg.addEventListener("pointerdown", (e) => { ptrs.set(e.pointerId, e); svg.setPointerCapture(e.pointerId); });
+  svg.addEventListener("pointermove", (e) => {
+    const prev = ptrs.get(e.pointerId); if (!prev) return;
+    const b = svg.getBoundingClientRect();
+    if (ptrs.size === 1) {
+      vb.x -= ((e.clientX - prev.clientX) / b.width) * vb.w;
+      vb.y -= ((e.clientY - prev.clientY) / b.height) * vb.h;
+      ptrs.set(e.pointerId, e); draw();
+    } else if (ptrs.size === 2) {
+      ptrs.set(e.pointerId, e);
+      const [a, c] = [...ptrs.values()];
+      const d = Math.hypot(a.clientX - c.clientX, a.clientY - c.clientY);
+      if (lastDist) { const [mx, my] = toMap({ clientX: (a.clientX + c.clientX) / 2, clientY: (a.clientY + c.clientY) / 2 }); zoom(lastDist / d, mx, my); }
+      lastDist = d;
+    }
+  });
+  const up = (e) => { ptrs.delete(e.pointerId); lastDist = 0; };
+  svg.addEventListener("pointerup", up); svg.addEventListener("pointercancel", up);
+  const wrap = el("div", { class: "map-wrap" }, svg,
+    el("div", { class: "map-zoom" },
+      el("button", { class: "btn", onclick: () => zoom(0.6) }, "+"),
+      el("button", { class: "btn", onclick: () => zoom(1.6) }, "−")));
+  v.append(wrap, el("p", { class: "hint" }, `${P.length} fotos con GPS. Toca un círculo para verlas. Mapa sin conexión: solo países y costas.`));
+  requestAnimationFrame(draw);
+}
+
 function renderAlbums(v) {
   const A = S.places.albums;
-  v.append(el("div", { class: "section-head" }, el("h1", {}, "Lugares")),
+  if (S.placesTab === "mapa") return renderMap(v);
+  v.append(el("div", { class: "section-head" }, el("h1", {}, "Lugares")), placesTabs(),
     el("p", { class: "muted" }, "Álbumes creados con el GPS de tus fotos y una base de lugares sin conexión. Son solo una forma de verlas: las fotos no se mueven ni se copian."));
   if (!A.length) return v.append(el("div", { class: "empty" }, bigIcon(ICON.pin), el("h2", {}, "Aún no hay lugares"),
     el("p", {}, "Cuando añadas fotos con ubicación GPS aparecerán aquí agrupadas por viaje.")));
@@ -707,7 +815,7 @@ function clearSelection() {
 function updateSelection() {
   const n = S.selected.size;
   $("selbar").hidden = n === 0;
-  $("sel-count").textContent = n === 1 ? "1 seleccionada" : `${n} seleccionadas`;
+  $("sel-count").textContent = window.innerWidth <= 700 ? String(n) : n === 1 ? "1 seleccionada" : `${n} seleccionadas`;
   $("sel-album").querySelector(".lbl").textContent = S.view.kind === "mialbum" ? "Quitar del álbum" : "Añadir a álbum";
   $("sel-private").querySelector(".lbl").textContent = S.view.kind === "privada" ? "Sacar de privada" : "Privada";
   $("view").classList.toggle("selecting", n > 0);

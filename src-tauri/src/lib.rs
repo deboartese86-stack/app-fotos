@@ -522,10 +522,11 @@ fn move_plan(
     photo_ids: Vec<i64>,
     file_ids: Vec<i64>,
     dest_volume: i64,
+    layout: Option<fotos_core::moving::Layout>,
 ) -> CmdResult<fotos_core::moving::MovePlan> {
     let cat = state.catalog.lock().unwrap();
     let files = files_for_move(&cat, &photo_ids, &file_ids)?;
-    fotos_core::moving::plan(&cat, &files, dest_volume).map_err(err)
+    fotos_core::moving::plan(&cat, &files, dest_volume, &layout.unwrap_or_default()).map_err(err)
 }
 
 #[derive(Clone, Serialize)]
@@ -543,7 +544,9 @@ fn move_start(
     photo_ids: Vec<i64>,
     file_ids: Vec<i64>,
     dest_volume: i64,
+    layout: Option<fotos_core::moving::Layout>,
 ) -> CmdResult<()> {
+    let layout = layout.unwrap_or_default();
     let files = files_for_move(&state.catalog.lock().unwrap(), &photo_ids, &file_ids)?;
     if state.scanning.swap(true, Ordering::SeqCst) {
         return Err("Espera a que termine la tarea en curso.".into());
@@ -554,7 +557,7 @@ fn move_start(
     let cancel = state.cancel.clone();
     std::thread::spawn(move || {
         let done = match Catalog::open(&paths::catalog_path(&data_dir)) {
-            Ok(cat) => match fotos_core::moving::move_files(&cat, &files, dest_volume, &cancel, |p| {
+            Ok(cat) => match fotos_core::moving::move_files(&cat, &files, dest_volume, &layout, &cancel, |p| {
                 let _ = app.emit("move-progress", p);
             }) {
                 Ok(r) => MoveDone { report: Some(r), error: None },

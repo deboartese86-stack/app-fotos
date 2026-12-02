@@ -365,6 +365,32 @@ const IT = {
   "Añadir más carpetas": "Aggiungi altre cartelle",
   "Álbumes del teléfono": "Album del telefono",
   "Seleccionada": "Selezionata",
+  "Conecta la unidad para poder mover fotos.": "Collega l'unità per poter spostare le foto.",
+  "¿Cómo las coloco?": "Come le sistemo?",
+  "En las mismas carpetas que ahora": "Nelle stesse cartelle di adesso",
+  "Cada foto va a una carpeta con el mismo nombre": "Ogni foto va in una cartella con lo stesso nome",
+  "En una carpeta que elijo": "In una cartella che scelgo io",
+  "Una carpeta que ya tienes o una nueva": "Una cartella che hai già o una nuova",
+  "Ordenadas por año y mes": "Ordinate per anno e mese",
+  "Por ejemplo «Fotos ordenadas/2025/08 agosto»": "Per esempio «Fotos ordenadas/2025/08 agosto»",
+  "¿En qué carpeta?": "In quale cartella?",
+  "Carpeta nueva…": "Nuova cartella…",
+  "Carpeta nueva": "Nuova cartella",
+  "Ponle un nombre, por ejemplo «Viaje Canarias».": "Dagli un nome, per esempio «Viaggio Canarie».",
+  "· Unidad desconectada": "· Unità scollegata",
+  "En el teléfono abre App Fotos → «Enviar al ordenador», elige": "Sul telefono apri App Fotos → «Invia al computer», scegli",
+  "y escribe este código:": "e scrivi questo codice:",
+  "La unidad está desconectada o el archivo ya no está ahí.": "L'unità è scollegata o il file non è più lì.",
+  "Datos no válidos": "Dati non validi",
+  "Falta la foto": "Manca la foto",
+  "El archivo debe terminar en .zip": "Il file deve terminare con .zip",
+  "Demasiados intentos. Espera un poco.": "Troppi tentativi. Aspetta un po'.",
+  "Dirección no válida": "Indirizzo non valido",
+  "Demasiados intentos. En el ordenador pulsa «Terminar» y vuelve a empezar para tener un código nuevo.": "Troppi tentativi. Sul computer premi «Termina» e ricomincia per avere un nuovo codice.",
+  "El ordenador no tiene espacio suficiente.": "Il computer non ha spazio sufficiente.",
+  "La unidad de destino no está conectada.": "L'unità di destinazione non è collegata.",
+  "La copia no coincide con el original; no se ha movido.": "La copia non coincide con l'originale; non è stata spostata.",
+  "La copia no coincide con el original.": "La copia non coincide con l'originale.",
   "Compartir la app": "Condividi l'app",
   "Mándala por WhatsApp para que otros la instalen": "Inviala su WhatsApp perché altri la installino",
   "Preparando la app para compartir…": "Preparazione dell'app da condividere…",
@@ -415,6 +441,11 @@ const IT_RE = [
   [/^Atención: (\d+) de ellos están en un pendrive o disco externo\. Windows no tiene Papelera ahí, así que se borrarán definitivamente\.$/, "Attenzione: $1 di questi sono su una chiavetta o un disco esterno. Lì Windows non ha il Cestino, quindi verranno eliminati definitivamente."],
   [/^(\d+) copias? (?:están|está) en una unidad desconectada y no se eliminarán? ahora\.$/, "$1 copie sono su un'unità scollegata e non verranno eliminate ora."],
   [/^Se moverán (\d+) archivos? \((.+)\) a «(.+)», en carpetas con el mismo nombre que ahora\.$/, "Verranno spostati $1 file ($2) in «$3», in cartelle con lo stesso nome di adesso."],
+  [/^Se moverán (\d+) archivos? \((.+)\) a «(.+)», a la carpeta «(.+)»\.$/, "Verranno spostati $1 file ($2) in «$3», nella cartella «$4»."],
+  [/^Se moverán (\d+) archivos? \((.+)\) a «(.+)», ordenadas por año y mes en «(.+)»\.$/, "Verranno spostati $1 file ($2) in «$3», ordinati per anno e mese in «$4»."],
+  [/^Destino: (.+)$/, "Destinazione: $1"],
+  [/^Se crea en «(.+)»$/, "Si crea in «$1»"],
+  [/^(.+) · (\d+) fotos$/, "$1 · $2 foto"],
   [/^Espacio libre en «(.+)»: (.+)\.$/, "Spazio libero in «$1»: $2."],
   [/^Espacio libre: (.+)\.$/, "Spazio libero: $1."],
   [/^Ya están en «(.+)»\.$/, "Sono già in «$1»."],
@@ -461,12 +492,27 @@ const IT_RE = [
     .replace(/(\d+) movidas/, "$1 spostate").replace(/(\d+) ya estaban allí \(se quitó la copia repetida\)/, "$1 c'erano già (tolta la copia ripetuta)")
     .replace(/(\d+) no se pudieron mover y siguen en su sitio/, "$1 non spostate, restano al loro posto").replace("sin cambios", "nessuna modifica")}.`],
   [/^No se pudo (crear el ZIP|exportar|mover|terminar la copia|terminar): (.+)$/, (m, a, e) => `${{ "crear el ZIP": "Impossibile creare lo ZIP", exportar: "Impossibile esportare", mover: "Impossibile spostare", "terminar la copia": "Impossibile completare il backup", terminar: "Impossibile completare" }[a]}: ${tr(e)}`],
+  [/^Eliminados (\d+)\. No se pudieron eliminar (\d+): (.*)$/, "Eliminati $1. Non è stato possibile eliminarne $2: $3"],
+  [/^Restauradas (\d+)\. Fallaron (\d+): (.*)$/, "Ripristinate $1. Non riuscite $2: $3"],
+  [/^Se enviaron (\d+)\. Se paró: (.*)$/, (m, n, e) => `Inviate ${n}. Interrotto: ${tr(e)}`],
+  [/^Los dos tienen que estar en la misma red \(WiFi de casa, hotspot del teléfono o anclaje USB\)\. Si el teléfono no encuentra el ordenador, escribe esta dirección: (.*)\. Si Windows pregunta por el Firewall, pulsa «Permitir»\.$/,
+    (m, a) => `Entrambi devono essere nella stessa rete (WiFi di casa, hotspot del telefono o tethering USB). Se il telefono non trova il computer, scrivi questo indirizzo: ${a.replace(" o ", " o ").replace("(sin red)", "(nessuna rete)")}. Se Windows chiede del Firewall, premi «Consenti».`],
+  [/^Se guardan en: (.*), ordenadas por año y mes\. Nada se borra del teléfono\.$/, "Vengono salvate in: $1, ordinate per anno e mese. Niente viene cancellato dal telefono."],
+  [/^No se encuentra la carpeta (.*)$/, "Cartella non trovata: $1"],
+  [/^No se pudo empezar a recibir: (.*)$/, "Impossibile iniziare la ricezione: $1"],
+  [/^No se puede conectar con el ordenador: (.*)$/, "Impossibile connettersi al computer: $1"],
+  [/^Respuesta inesperada \((.*)\) (.*)$/, "Risposta inattesa ($1) $2"],
+  [/^El ordenador respondió (.*)$/, "Il computer ha risposto $1"],
   [/^Demasiados intentos\. Espera (\d+) segundos\.$/, "Troppi tentativi. Aspetta $1 secondi."],
   [/^(.+) · fecha aproximada(.*)$/, (m, a, rest) => `${a} · data approssimativa${rest.replace(" · unidad desconectada", " · unità scollegata")}`],
   [/^(.+) · unidad desconectada$/, "$1 · unità scollegata"],
   [/^(Eliminar (?:día|mes|lugar|toda la carpeta)) \((\d+) fotos?\)$/, (m, a, n) => `${IT[a] || a} (${n} foto)`],
   [/^(\d+) fotos? · (.+)$/, (m, n, rest) => `${n} foto · ${tr(rest)}`],
 ];
+
+const MES_IT = { enero: "gennaio", febrero: "febbraio", marzo: "marzo", abril: "aprile", mayo: "maggio", junio: "giugno",
+  julio: "luglio", agosto: "agosto", septiembre: "settembre", octubre: "ottobre", noviembre: "novembre", diciembre: "dicembre" };
+const MES_RE = /\b(enero|febrero|abril|mayo|junio|julio|septiembre|octubre|noviembre|diciembre)\b(?= \d{4}|\s*[–-])/gi;
 
 function tr(s) {
   if (LANG !== "it" || !s) return s;
@@ -477,7 +523,8 @@ function tr(s) {
   for (const [re, rep] of IT_RE) {
     if (re.test(core)) return lead + core.replace(re, rep) + trail;
   }
-  return s;
+  // Nombres de álbumes con fechas («2 – 9 agosto 2025», «30 diciembre 2024 – 2 enero 2025»)
+  return s.replace(MES_RE, (m) => MES_IT[m.toLowerCase()] || m);
 }
 
 function translateTree(root) {

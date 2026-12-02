@@ -713,6 +713,19 @@ impl Catalog {
             .optional()?)
     }
 
+    /// Fecha de la foto de un archivo (la corregida por el usuario si la hay).
+    pub fn file_date(&self, file_id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT COALESCE(p.user_taken_at, p.taken_at) FROM files f JOIN photos p ON p.id = f.photo_id WHERE f.id = ?1",
+                [file_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// Raíz actual de una unidad, si está conectada.
     pub fn volume_root(&self, volume_id: i64) -> Result<Option<PathBuf>> {
         Ok(self

@@ -1803,21 +1803,48 @@ async function share(photoIds) {
 async function moveFlow(photoIds, fileIds = []) {
   await loadOverview();
   const dests = S.volumes.filter((v) => v.connected);
-  if (dests.length < 2) {
-    return toast(isMobile() ? "No se ha encontrado la tarjeta SD. Métela en el teléfono para poder mover fotos." : "Conecta otra unidad (pendrive o disco) para poder mover fotos.", 6000);
-  }
-  const dest = await choose("¿A dónde quieres moverlas?", dests.map((v) => ({
+  if (!dests.length) return toast("Conecta la unidad para poder mover fotos.", 6000);
+  const dest = dests.length === 1 ? dests[0] : await choose("¿A dónde quieres moverlas?", dests.map((v) => ({
     icon: v.removable ? (isMobile() ? ICON.sd : ICON.usb) : (isMobile() ? ICON.phone : ICON.disk),
     label: v.label, sub: v.mount_root, value: v,
   })));
   if (!dest) return;
-  const plan = await invoke("move_plan", { photoIds, fileIds, destVolume: dest.id }).catch((e) => { toast(String(e)); return null; });
+  // Cómo se colocan en el destino
+  const how = await choose("¿Cómo las coloco?", [
+    { icon: ICON.folder, label: "En las mismas carpetas que ahora", sub: "Cada foto va a una carpeta con el mismo nombre", value: "same" },
+    { icon: ICON.folder, label: "En una carpeta que elijo", sub: "Una carpeta que ya tienes o una nueva", value: "folder" },
+    { icon: ICON.folder, label: "Ordenadas por año y mes", sub: "Por ejemplo «Fotos ordenadas/2025/08 agosto»", value: "bydate" },
+  ], `Destino: ${dest.label}`);
+  if (!how) return;
+  const root = isMobile() ? "Pictures/" : "Fotos/";
+  let layout = { kind: "same" }, where = "en carpetas con el mismo nombre que ahora";
+  if (how === "folder") {
+    const fl = (await invoke("folders").catch(() => [])).filter((f) => f.volume_id === dest.id && f.folder);
+    const pick = await choose("¿En qué carpeta?", [
+      { icon: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z", label: "Carpeta nueva…", sub: `Se crea en «${root.slice(0, -1)}»`, value: "\u0000new" },
+      ...fl.map((f) => ({ icon: ICON.folder, label: f.folder.split("/").pop(), sub: `${f.folder} · ${f.count} fotos`, value: f.folder })),
+    ]);
+    if (!pick) return;
+    let path = pick;
+    if (pick === "\u0000new") {
+      const name = await promptDialog("Carpeta nueva", "", "Ponle un nombre, por ejemplo «Viaje Canarias».");
+      if (!name || !name.trim()) return;
+      path = root + name.trim().replace(/[\\/]/g, " ");
+    }
+    layout = { kind: "folder", path };
+    where = `a la carpeta «${path}»`;
+  } else if (how === "bydate") {
+    const base = root + "Fotos ordenadas";
+    layout = { kind: "bydate", base, months: MESES.map((m, i) => `${String(i + 1).padStart(2, "0")} ${m}`) };
+    where = `ordenadas por año y mes en «${base}»`;
+  }
+  const plan = await invoke("move_plan", { photoIds, fileIds, destVolume: dest.id, layout }).catch((e) => { toast(String(e)); return null; });
   if (!plan) return;
   if (!plan.files) {
     return toast(plan.already_there ? `Ya están en «${dest.label}».` : "Esas fotos están en una unidad desconectada.");
   }
   const paras = [
-    [`Se moverán ${plan.files} archivo${plan.files > 1 ? "s" : ""} (${fmtSize(plan.bytes)}) a «${dest.label}», en carpetas con el mismo nombre que ahora.`],
+    [`Se moverán ${plan.files} archivo${plan.files > 1 ? "s" : ""} (${fmtSize(plan.bytes)}) a «${dest.label}», ${where}.`],
     ["Cada foto se copia, se comprueba que la copia es idéntica y solo entonces se quita del sitio original. Si algo falla, el original se queda donde estaba."],
     plan.already_there ? [`${plan.already_there} ya están en «${dest.label}» y no se tocan.`] : null,
     plan.offline ? [`${plan.offline} están en una unidad desconectada y no se moverán ahora.`] : null,
@@ -1828,7 +1855,7 @@ async function moveFlow(photoIds, fileIds = []) {
   const ok = await confirmDialog(`¿Mover ${plan.files} archivo${plan.files > 1 ? "s" : ""}?`, paras, "Mover", null, false);
   if (!ok) return;
   await safe(async () => {
-    await invoke("move_start", { photoIds, fileIds, destVolume: dest.id });
+    await invoke("move_start", { photoIds, fileIds, destVolume: dest.id, layout });
     $("scanbar").hidden = false;
     $("scan-title").textContent = "Moviendo fotos…";
     $("scan-detail").textContent = "No saques la tarjeta ni desconectes la unidad.";

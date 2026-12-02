@@ -17,6 +17,8 @@ struct AppState {
     cancel: Arc<AtomicBool>,
     /// Carpeta privada abierta (se cierra al salir de la app o con «Cerrar»).
     private_open: AtomicBool,
+    /// Intentos de PIN fallidos seguidos y hasta cuándo esperar.
+    pin_fails: Mutex<(u32, Option<std::time::Instant>)>,
     /// Ordenador: recepción de fotos del teléfono activa.
     receiver: Mutex<Option<fotos_core::transfer::Receiver>>,
 }
@@ -634,11 +636,7 @@ struct ReceiveInfo {
 /// Ordenador: empieza a recibir fotos en `dest`. Devuelve el código a escribir en el teléfono.
 #[tauri::command]
 fn receive_start(app: AppHandle, state: State<AppState>, dest: String) -> CmdResult<ReceiveInfo> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as u64 ^ d.as_secs())
-        .unwrap_or(0);
-    let code = format!("{:06}", (nanos.wrapping_mul(2654435761)) % 1_000_000);
+    let code = fotos_core::transfer::new_code();
     let mut slot = state.receiver.lock().unwrap();
     *slot = None; // cierra uno anterior
     let rx = fotos_core::transfer::start_receiver(PathBuf::from(&dest), code.clone(), move |r| {
@@ -830,6 +828,11 @@ fn private_status(state: State<AppState>) -> CmdResult<PrivateStatus> {
 
 #[tauri::command]
 fn private_set_pin(state: State<AppState>, current: Option<String>, pin: String) -> CmdResult<()> {
+    if let Some(until) = state.pin_fails.lock().unwrap().1 {
+        if std::time::Instant::now() < until {
+            return Err("Demasiados intentos. Espera un poco.".into());
+        }
+    }
     fotos_core::private::set_pin(&state.catalog.lock().unwrap(), current.as_deref(), &pin)?;
     state.private_open.store(true, Ordering::SeqCst);
     Ok(())
@@ -837,9 +840,24 @@ fn private_set_pin(state: State<AppState>, current: Option<String>, pin: String)
 
 #[tauri::command]
 fn private_unlock(state: State<AppState>, pin: String) -> CmdResult<bool> {
+    let mut fails = state.pin_fails.lock().unwrap();
+    if let Some(until) = fails.1 {
+        let now = std::time::Instant::now();
+        if now < until {
+            return Err(format!("Demasiados intentos. Espera {} segundos.", (until - now).as_secs() + 1));
+        }
+    }
     let ok = fotos_core::private::check_pin(&state.catalog.lock().unwrap(), &pin).map_err(err)?;
     if ok {
+        *fails = (0, None);
         state.private_open.store(true, Ordering::SeqCst);
+    } else {
+        fails.0 += 1;
+        if fails.0 >= 5 {
+            // 30 s, 60 s, 120 s… hasta 15 minutos.
+            let secs = (30u64 << (fails.0 - 5).min(5)).min(900);
+            fails.1 = Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
+        }
     }
     Ok(ok)
 }
@@ -898,6 +916,7 @@ pub fn run() {
                 scanning: Arc::new(AtomicBool::new(false)),
                 cancel: Arc::new(AtomicBool::new(false)),
                 private_open: AtomicBool::new(false),
+                pin_fails: Mutex::new((0, None)),
                 receiver: Mutex::new(None),
             });
             Ok(())

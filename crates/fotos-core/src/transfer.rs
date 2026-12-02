@@ -12,7 +12,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,6 +22,41 @@ pub const PORT: u16 = 47800;
 pub const DISCOVERY_PORT: u16 = 47801;
 const HELLO: &[u8] = b"APPFOTOS-BUSCA";
 const MANIFEST: &str = ".appfotos-recibidas";
+/// Tras tantos códigos incorrectos se deja de aceptar nada (hay que empezar de nuevo
+/// en el ordenador, con un código nuevo). Evita que alguien de la red lo adivine.
+const MAX_BAD_CODES: usize = 10;
+const MAX_CONNECTIONS: usize = 8;
+const MAX_FILE: u64 = 16 * 1024 * 1024 * 1024;
+const MAX_LINE: u64 = 8 * 1024;
+
+/// Código aleatorio de 6 cifras (usa la aleatoriedad del sistema operativo).
+pub fn new_code() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut v: u64 = 0;
+    for i in 0..4u64 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(i);
+        v ^= h.finish();
+    }
+    format!("{:06}", v % 1_000_000)
+}
+
+/// Nombre de archivo seguro: sin carpetas ni caracteres prohibidos en Windows.
+fn safe_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut n: String = base
+        .chars()
+        .map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c })
+        .collect();
+    n = n.trim().trim_end_matches(['.', ' ']).to_string();
+    let stem = n.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "LPT1", "LPT2", "LPT3"];
+    if n.is_empty() || n.starts_with('.') || reserved.contains(&stem.as_str()) || n.chars().count() > 200 {
+        let ext = Path::new(&n).extension().map(|e| e.to_string_lossy().chars().take(8).collect::<String>()).unwrap_or_default();
+        n = if ext.is_empty() { "foto".into() } else { format!("foto.{ext}") };
+    }
+    n
+}
 const MESES: [&str; 12] = [
     "01 enero", "02 febrero", "03 marzo", "04 abril", "05 mayo", "06 junio",
     "07 julio", "08 agosto", "09 septiembre", "10 octubre", "11 noviembre", "12 diciembre",
@@ -93,6 +128,8 @@ pub fn start_receiver(
             .unwrap_or_default(),
     ));
     let on_file = Arc::new(on_file);
+    let bad = Arc::new(AtomicUsize::new(0));
+    let active = Arc::new(AtomicUsize::new(0));
 
     // Responder a «¿hay algún ordenador con App Fotos?»
     if let Ok(udp) = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)) {
@@ -114,10 +151,17 @@ pub fn start_receiver(
     std::thread::spawn(move || {
         while !stop2.load(Ordering::SeqCst) {
             match listener.accept() {
-                Ok((stream, _)) => {
-                    let (dest, code, known, on_file) = (dest.clone(), code.clone(), known.clone(), on_file.clone());
+                Ok((mut stream, _)) => {
+                    if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                        let _ = respond(&mut stream, "503 Service Unavailable", "ocupado");
+                        continue;
+                    }
+                    active.fetch_add(1, Ordering::SeqCst);
+                    let (dest, code, known, on_file, bad, active) =
+                        (dest.clone(), code.clone(), known.clone(), on_file.clone(), bad.clone(), active.clone());
                     std::thread::spawn(move || {
-                        let _ = handle(stream, &dest, &code, &known, &*on_file);
+                        let _ = handle(stream, &dest, &code, &known, &*on_file, &bad);
+                        active.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(150)),
@@ -138,18 +182,22 @@ fn handle(
     code: &str,
     known: &Mutex<HashSet<String>>,
     on_file: &dyn Fn(Received),
+    bad: &AtomicUsize,
 ) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(60)))?;
     let mut out = stream.try_clone()?;
     let mut r = BufReader::new(stream);
     let mut line = String::new();
-    r.read_line(&mut line)?;
+    r.by_ref().take(MAX_LINE).read_line(&mut line)?;
     let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
     let mut h = std::collections::HashMap::new();
-    loop {
+    for _ in 0..32 {
         let mut l = String::new();
-        r.read_line(&mut l)?;
+        if r.by_ref().take(MAX_LINE).read_line(&mut l)? == 0 {
+            break;
+        }
         let l = l.trim_end();
         if l.is_empty() {
             break;
@@ -158,7 +206,11 @@ fn handle(
             h.insert(k.trim().to_ascii_lowercase(), percent_decode(v.trim()));
         }
     }
+    if bad.load(Ordering::SeqCst) >= MAX_BAD_CODES {
+        return respond(&mut out, "403 Forbidden", "bloqueado");
+    }
     if h.get("x-code").map(String::as_str) != Some(code) {
+        bad.fetch_add(1, Ordering::SeqCst);
         return respond(&mut out, "403 Forbidden", "codigo");
     }
     match path.as_str() {
@@ -171,14 +223,15 @@ fn handle(
         "/foto" => {
             let len: u64 = h.get("content-length").and_then(|x| x.parse().ok()).unwrap_or(0);
             let hash = h.get("x-hash").cloned().unwrap_or_default();
-            let raw_name = h.get("x-name").cloned().unwrap_or_else(|| "foto.jpg".into());
-            let name = Path::new(&raw_name)
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .filter(|s| !s.is_empty() && s != "." && s != "..")
-                .unwrap_or_else(|| "foto.jpg".into());
+            if len == 0 || len > MAX_FILE || hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+                return respond(&mut out, "400 Bad Request", "datos");
+            }
+            if crate::space::available(dest).is_some_and(|f| f < len + 200 * 1024 * 1024) {
+                return respond(&mut out, "507 Insufficient Storage", "sin espacio");
+            }
+            let name = safe_name(&h.get("x-name").cloned().unwrap_or_default());
             let date = h.get("x-date").cloned().unwrap_or_default();
-            let sub = if date.len() >= 7 && date[..4].chars().all(|c| c.is_ascii_digit()) {
+            let sub = if date.len() >= 7 && date.is_char_boundary(7) && date[..4].chars().all(|c| c.is_ascii_digit()) {
                 let m: usize = date[5..7].parse().unwrap_or(1);
                 format!("{}/{}", &date[..4], MESES[(m.max(1) - 1).min(11)])
             } else {
@@ -344,6 +397,7 @@ pub fn hello(addr: &str, code: &str) -> std::result::Result<String, String> {
     write!(s, "GET /hola HTTP/1.1\r\nX-Code: {code}\r\nContent-Length: 0\r\n\r\n").map_err(|e| e.to_string())?;
     match read_response(s).map_err(|e| e.to_string())? {
         (200, name) => Ok(name),
+        (403, b) if b == "bloqueado" => Err("Demasiados intentos. En el ordenador pulsa «Terminar» y vuelve a empezar para tener un código nuevo.".into()),
         (403, _) => Err("El código no es correcto.".into()),
         (c, b) => Err(format!("Respuesta inesperada ({c}) {b}")),
     }
@@ -376,6 +430,7 @@ pub fn send_file(addr: &str, code: &str, path: &Path, hash: &str, date: Option<&
         (200, b) if b == "ya" => Ok(false),
         (200, _) => Ok(true),
         (403, _) => Err("El código no es correcto.".into()),
+        (507, _) => Err("El ordenador no tiene espacio suficiente.".into()),
         (c, b) => Err(format!("El ordenador respondió {c}: {b}")),
     }
 }
@@ -402,12 +457,30 @@ mod tests {
         assert!(!send_file(&addr, "123456", &src, &hash, Some("2025-08-12T10:00:00")).unwrap());
         // Un archivo que llega mal no se guarda.
         assert!(send_file(&addr, "123456", &src, "malhash", None).is_err());
+        // Hash con formato válido pero que no coincide: no se guarda.
+        assert!(send_file(&addr, "123456", &src, &"0".repeat(64), None).is_err());
+        // Demasiados códigos incorrectos: se bloquea incluso con el código bueno.
+        for _ in 0..12 {
+            let _ = hello(&addr, "999999");
+        }
+        assert!(hello(&addr, "123456").unwrap_err().contains("Demasiados"));
         rx.stop();
         let saved = dest.join("2025/08 agosto/IMG-20250812-WA0001 mamá.jpg");
         assert_eq!(fs::read(saved).unwrap(), b"foto de prueba");
         assert!(fs::read(&src).is_ok(), "el original sigue en el teléfono");
         assert_eq!(got.lock().unwrap().len(), 2);
         assert!(!dest.join("Sin fecha").exists() || fs::read_dir(dest.join("Sin fecha")).unwrap().count() == 0);
+    }
+
+    #[test]
+    fn nombres_peligrosos() {
+        assert_eq!(safe_name("..\\..\\Windows\\evil.jpg"), "evil.jpg");
+        assert_eq!(safe_name("../../etc/passwd"), "passwd");
+        assert_eq!(safe_name("a.jpg:stream"), "a.jpg_stream");
+        assert_eq!(safe_name("CON.jpg"), "foto.jpg");
+        assert_eq!(safe_name(".."), "foto");
+        assert_eq!(safe_name(""), "foto");
+        assert_eq!(new_code().len(), 6);
     }
 
     #[test]

@@ -27,12 +27,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Herramientas de Tauri
+        run: npm install
       - name: Crear el proyecto Android
-        run: npx --yes @tauri-apps/cli@2 android init --ci
+        run: npm run tauri -- android init --ci
       - name: Permisos, compartir y puente
         run: python3 android/patch.py
       - name: Compilar
-        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64 --target armv7 --ci
+        run: npm run tauri -- android build --apk --target aarch64 --target armv7 --ci
       - name: Firmar
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}

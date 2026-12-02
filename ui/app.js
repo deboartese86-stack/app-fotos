@@ -1335,7 +1335,8 @@ async function createPin() {
 async function unlockPrivate() {
   const pin = await askPin("Carpeta privada", "Escribe tu PIN.");
   if (pin == null) return false;
-  const ok = await invoke("private_unlock", { pin }).catch(() => false);
+  const ok = await invoke("private_unlock", { pin }).catch((e) => { toast(String(e), 6000); return null; });
+  if (ok === null) return false;
   if (!ok) { toast("PIN incorrecto."); return false; }
   if (S.view.kind === "privada") await loadPhotos();
   return true;

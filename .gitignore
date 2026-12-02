@@ -4,3 +4,4 @@ dist/
 *.db
 android/*.jks
 android/keystore-password.txt
+node_modules/

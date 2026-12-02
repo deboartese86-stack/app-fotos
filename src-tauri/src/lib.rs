@@ -1063,6 +1063,17 @@ pub fn run() {
                 paths::data_dir()
             };
             std::fs::create_dir_all(&data_dir)?;
+            // Icono de la ventana (barra de tareas): la espiral verde, puesto a mano
+            // para no depender de lo que Windows tenga guardado.
+            #[cfg(desktop)]
+            if let Ok(img) = image::load_from_memory(include_bytes!("../icons/icon.png")) {
+                let rgba = img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                let icon = tauri::image::Image::new_owned(rgba.into_raw(), w, h);
+                for win in app.webview_windows().values() {
+                    let _ = win.set_icon(icon.clone());
+                }
+            }
             let catalog = Catalog::open(&paths::catalog_path(&data_dir))?;
             // Lo que lleva más de 30 días en la papelera se borra ya.
             let _ = fotos_core::delete::app_trash::purge(&catalog, None, Some(fotos_core::delete::TRASH_DAYS));

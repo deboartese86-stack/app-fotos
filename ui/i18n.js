@@ -363,6 +363,14 @@ const IT = {
   "El código no es correcto.": "Il codice non è corretto.",
   "Sí": "Sì",
   "Añadir más carpetas": "Aggiungi altre cartelle",
+  "Álbumes del teléfono": "Album del telefono",
+  "Seleccionada": "Selezionata",
+  "Selecciona una o varias carpetas": "Seleziona una o più cartelle",
+  "Pulsa «Seleccionar» en una o varias carpetas (por ejemplo Cámara y WhatsApp) para verlas juntas, ordenadas por fecha o por lugar.": "Premi «Seleziona» su una o più cartelle (per esempio Fotocamera e WhatsApp) per vederle insieme, ordinate per data o per luogo.",
+  "Carpetas con fotos": "Cartelle con foto",
+  "Tus carpetas de siempre, tal como están en el disco. Toca una para verla.": "Le tue cartelle di sempre, così come sono sul disco. Toccane una per vederla.",
+  "Aún no tienes álbumes propios. Selecciona fotos y pulsa «Añadir a álbum», o crea uno aquí.": "Non hai ancora album tuoi. Seleziona foto e premi «Aggiungi ad album», oppure creane uno qui.",
+  "Aún no hay carpetas. Pulsa «+» para añadir fotos.": "Non ci sono ancora cartelle. Premi «+» per aggiungere foto.",
   "¿Faltan carpetas? Añade todo el teléfono o la tarjeta SD: se verán todas las carpetas con fotos.": "Mancano cartelle? Aggiungi tutto il telefono o la scheda SD: vedrai tutte le cartelle con foto.",
 };
 

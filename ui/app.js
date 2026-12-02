@@ -140,7 +140,7 @@ async function loadPhotos() {
     S.myAlbums = await invoke("my_albums");
     const all = await invoke("timeline", { volumeId: null });
     S.byId = new Map(all.map((p) => [p.id, p]));
-    if (k === "albumes") { S.photos = []; S.shown = []; return renderView(); }
+    if (k === "albumes") { S.folders = await invoke("folders").catch(() => []); S.photos = []; S.shown = []; return renderView(); }
     const a = S.myAlbums.find(([id]) => id === S.view.id);
     S.photos = a ? a[2].map((id) => S.byId.get(id)).filter(Boolean)
       .sort((x, y) => (y.date || "").localeCompare(x.date || "")) : [];
@@ -706,15 +706,23 @@ async function splitAt(a, dKey) {
 function renderFolders(v) {
   const F = S.folders || [];
   const key = (f) => `${f.volume_id}|${f.folder}`;
-  const selCount = () => [...S.folderSel].filter((k) => F.some((f) => key(f) === k)).length;
-  const btnView = el("button", { class: "btn primary", onclick: () => openFolders(F.filter((f) => S.folderSel.has(key(f)))) });
+  const chosen = () => F.filter((f) => S.folderSel.has(key(f)));
+  const btnView = el("button", { class: "btn primary", onclick: () => openFolders(chosen()) });
+  const btnDel = el("button", { class: "btn danger-ghost", onclick: async () => {
+    const list = chosen().filter((f) => f.connected);
+    if (!list.length) return toast("Esas fotos están en una unidad desconectada.");
+    const total = list.reduce((n, f) => n + f.count, 0);
+    const ids = await invoke("folder_file_ids", { folders: list.map((f) => [f.volume_id, f.folder]), photoIds: null });
+    if (await deleteFlow([], ids, total)) { S.folderSel.clear(); S.folders = await invoke("folders"); renderView(); }
+  } }, icon("M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"), el("span", { class: "lbl-del" }, "Eliminar"));
   const refresh = () => {
-    const n = selCount();
+    const n = chosen().length;
     btnView.disabled = n === 0;
-    btnView.textContent = n > 1 ? `Ver las ${n} carpetas juntas` : n === 1 ? "Ver la carpeta" : "Marca una o varias carpetas";
+    btnView.textContent = n > 1 ? `Ver las ${n} carpetas juntas` : n === 1 ? "Ver la carpeta" : "Selecciona una o varias carpetas";
+    btnDel.hidden = n === 0;
   };
-  v.append(el("div", { class: "section-head" }, el("h1", {}, "Carpetas"), btnView),
-    el("p", { class: "muted" }, "Marca varias carpetas (por ejemplo Cámara y WhatsApp) para verlas juntas, ordenadas por fecha o por lugar."));
+  v.append(el("div", { class: "section-head" }, el("h1", {}, "Carpetas"), el("div", { class: "head-actions" }, btnView, btnDel)),
+    el("p", { class: "muted" }, "Pulsa «Seleccionar» en una o varias carpetas (por ejemplo Cámara y WhatsApp) para verlas juntas, ordenadas por fecha o por lugar."));
   if (!F.length) return v.append(el("p", { class: "muted" }, "Aún no hay carpetas. Pulsa «Añadir carpeta o unidad»."));
   let vol = null;
   for (const f of F) {
@@ -722,22 +730,26 @@ function renderFolders(v) {
       vol = f.volume_label;
       v.append(el("h2", { class: "vol-head" }, f.volume_label, f.connected ? null : el("span", { class: "approx" }, " · Unidad desconectada")));
     }
-    const cb = el("input", { type: "checkbox", checked: S.folderSel.has(key(f)) });
-    cb.addEventListener("change", () => { if (cb.checked) S.folderSel.add(key(f)); else S.folderSel.delete(key(f)); refresh(); });
-    v.append(el("label", { class: "folder-row" }, cb,
-      el("div", { class: "fthumb" }, f.cover ? el("img", { src: fileSrc(f.cover), loading: "lazy", alt: "" }) : icon(ICON.folder)),
-      el("div", { class: "grow" },
-        el("div", { class: "fname" }, f.folder.split("/").pop() || f.volume_label),
-        el("div", { class: "fcount" }, `${f.count} foto${f.count === 1 ? "" : "s"}`,
-          f.folder.includes("/") ? ` · ${f.folder.split("/").slice(-2, -1)[0]}` : ""),
-        el("div", { class: "fpath" }, f.full_path)),
-      el("button", { class: "btn small ghost", onclick: (e) => { e.preventDefault(); openFolders([f]); } }, "Abrir"),
-      el("button", { class: "gdelete", disabled: !f.connected, title: "Eliminar todas las fotos de esta carpeta",
-        onclick: async (e) => {
-          e.preventDefault();
-          const ids = await invoke("folder_file_ids", { folders: [[f.volume_id, f.folder]], photoIds: null });
-          if (await deleteFlow([], ids, f.count)) { S.folders = await invoke("folders"); renderView(); }
-        } }, icon("M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"), el("span", { class: "lbl" }, "Eliminar carpeta"))));
+    const row = el("div", { class: "folder-row" });
+    const sel = el("button", { class: "btn small sel-toggle" });
+    const paint = () => {
+      const on = S.folderSel.has(key(f));
+      row.classList.toggle("on", on);
+      sel.classList.toggle("on", on);
+      sel.replaceChildren(...(on ? [icon("M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"), "Seleccionada"] : ["Seleccionar"]));
+    };
+    sel.addEventListener("click", () => { if (S.folderSel.has(key(f))) S.folderSel.delete(key(f)); else S.folderSel.add(key(f)); paint(); refresh(); });
+    row.append(
+      el("button", { class: "fopen", onclick: () => openFolders([f]), title: "Abrir" },
+        el("div", { class: "fthumb" }, f.cover ? el("img", { src: fileSrc(f.cover), loading: "lazy", alt: "" }) : icon(ICON.folder)),
+        el("div", { class: "grow" },
+          el("div", { class: "fname" }, f.folder.split("/").pop() || f.volume_label),
+          el("div", { class: "fcount" }, `${f.count} foto${f.count === 1 ? "" : "s"}`,
+            f.folder.includes("/") ? ` · ${f.folder.split("/").slice(-2, -1)[0]}` : ""),
+          el("div", { class: "fpath" }, f.full_path))),
+      sel);
+    paint();
+    v.append(row);
   }
   if (isMobile()) v.append(el("div", { class: "more-folders" },
     el("p", { class: "muted" }, "¿Faltan carpetas? Añade todo el teléfono o la tarjeta SD: se verán todas las carpetas con fotos."),
@@ -968,6 +980,65 @@ function tile(p, i) {
 }
 
 // ---------- visor ----------
+// ---------- ampliar la foto: pellizcar, doble toque/clic, rueda; deslizar para pasar ----------
+const zoom = (() => {
+  let w = null, s = 1, tx = 0, ty = 0;
+  const ptrs = new Map();
+  let start = null, lastTap = 0;
+  const apply = () => {
+    if (!w) return;
+    if (s <= 1.01) { s = 1; tx = 0; ty = 0; }
+    const r = w.getBoundingClientRect(), mx = (r.width * (s - 1)) / 2, my = (r.height * (s - 1)) / 2;
+    tx = Math.max(-mx, Math.min(mx, tx)); ty = Math.max(-my, Math.min(my, ty));
+    w.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+    $("v-media").classList.toggle("zoomed", s > 1);
+  };
+  // Ampliar manteniendo quieto el punto (cx, cy) de la pantalla.
+  const zoomAt = (ns, cx, cy) => {
+    ns = Math.max(1, Math.min(6, ns));
+    const r = w.parentElement.getBoundingClientRect();
+    const ox = cx - (r.left + r.width / 2), oy = cy - (r.top + r.height / 2);
+    tx = ox - ((ox - tx) * ns) / s; ty = oy - ((oy - ty) * ns) / s; s = ns; apply();
+  };
+  const dist = () => { const [a, b] = [...ptrs.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  const mid = () => { const [a, b] = [...ptrs.values()]; return [(a.x + b.x) / 2, (a.y + b.y) / 2]; };
+  const media = $("v-media");
+  media.addEventListener("wheel", (e) => { if (!w || slideTimer) return; e.preventDefault(); zoomAt(s * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX, e.clientY); }, { passive: false });
+  media.addEventListener("dblclick", (e) => { if (!w || isMobile()) return; zoomAt(s > 1 ? 1 : 2.5, e.clientX, e.clientY); });
+  media.addEventListener("pointerdown", (e) => {
+    if (!w || e.target.closest("video")) return;
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { media.setPointerCapture(e.pointerId); } catch {}
+    if (ptrs.size === 1) start = { x: e.clientX, y: e.clientY, tx, ty, t: Date.now() };
+    if (ptrs.size === 2) start = { d: dist(), s, pinch: true };
+  });
+  media.addEventListener("pointermove", (e) => {
+    if (!w || !ptrs.has(e.pointerId)) return;
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (ptrs.size === 2 && start?.pinch) { const [cx, cy] = mid(); zoomAt((start.s * dist()) / start.d, cx, cy); }
+    else if (ptrs.size === 1 && start && !start.pinch && s > 1) { tx = start.tx + (e.clientX - start.x); ty = start.ty + (e.clientY - start.y); apply(); }
+  });
+  const end = (e) => {
+    if (!ptrs.has(e.pointerId)) return;
+    ptrs.delete(e.pointerId);
+    if (ptrs.size === 0 && start && !start.pinch) {
+      const dx = e.clientX - start.x, dy = e.clientY - start.y, quick = Date.now() - start.t < 300;
+      if (s === 1 && Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) step(dx < 0 ? 1 : -1);   // deslizar: otra foto
+      else if (quick && Math.abs(dx) < 10 && Math.abs(dy) < 10 && e.pointerType === "touch") {      // doble toque
+        if (Date.now() - lastTap < 300) { zoomAt(s > 1 ? 1 : 2.5, e.clientX, e.clientY); lastTap = 0; } else lastTap = Date.now();
+      }
+    }
+    if (ptrs.size === 1) { const [p0] = ptrs.values(); start = { x: p0.x, y: p0.y, tx, ty, t: Date.now() }; }
+    if (ptrs.size === 0) start = null;
+  };
+  media.addEventListener("pointerup", end);
+  media.addEventListener("pointercancel", end);
+  return {
+    attach(el2) { w = el2; s = 1; tx = 0; ty = 0; ptrs.clear(); apply(); },
+    detach() { w = null; s = 1; ptrs.clear(); $("v-media").classList.remove("zoomed"); },
+  };
+})();
+
 async function openViewer(i) {
   S.viewerIndex = i;
   $("viewer").hidden = false;
@@ -975,6 +1046,7 @@ async function openViewer(i) {
   $("v-close").focus();
 }
 function closeViewer() {
+  zoom.detach();
   stopSlideshow();
   $("viewer").hidden = true;
   $("v-media").replaceChildren();
@@ -995,6 +1067,7 @@ async function showCurrent() {
   $("v-fav").classList.toggle("on", !!p.favorite);
 
   const media = $("v-media");
+  zoom.detach();
   media.replaceChildren();
   const path = await invoke("original_path", { photoId: p.id }).catch(() => null);
   if (path && p.kind === "video") {
@@ -1003,7 +1076,9 @@ async function showCurrent() {
     const img = el("img", { src: fileSrc(path), alt: p.name, class: p.rotation ? `rot${p.rotation}` : false });
     // Si el WebView no sabe mostrar el formato (p. ej. HEIC), usamos la miniatura.
     img.onerror = () => { if (p.thumb) img.src = fileSrc(p.thumb); };
-    media.append(img);
+    const wrap = el("div", { class: "zoomwrap" }, img);
+    media.append(wrap);
+    zoom.attach(wrap);
   } else {
     media.append(el("div", { class: "v-offline" },
       p.thumb ? el("img", { src: fileSrc(p.thumb), alt: p.name, class: p.rotation ? `rot${p.rotation}` : false }) : null,
@@ -1281,9 +1356,8 @@ function renderMyAlbums(v) {
   v.append(el("div", { class: "section-head" }, el("h1", {}, "Álbumes"),
     el("button", { class: "btn primary", onclick: () => newMyAlbum([]) }, "Nuevo álbum")),
     el("p", { class: "muted" }, "Tus álbumes, con fotos de cualquier carpeta o unidad. Una foto puede estar en varios álbumes sin ocupar más espacio."));
-  if (!A.length) return v.append(el("div", { class: "empty" }, el("h2", {}, "Aún no tienes álbumes"),
-    el("p", {}, "Selecciona fotos y pulsa «Añadir a álbum», o crea uno aquí.")));
-  v.append(el("div", { class: "cards" }, A.map(([id, name, ids]) => {
+  if (!A.length) v.append(el("p", { class: "hint" }, "Aún no tienes álbumes propios. Selecciona fotos y pulsa «Añadir a álbum», o crea uno aquí."));
+  else v.append(el("div", { class: "cards" }, A.map(([id, name, ids]) => {
     const cover = ids.map((x) => S.byId.get(x)).find((p) => p && p.thumb);
     const n = ids.filter((x) => S.byId.has(x)).length;
     return el("button", { class: "card", onclick: () => go({ kind: "mialbum", id }) },
@@ -1291,6 +1365,16 @@ function renderMyAlbums(v) {
       el("div", { class: "card-title" }, name),
       el("div", { class: "card-sub" }, `${n} foto${n === 1 ? "" : "s"}`));
   })));
+  // Las carpetas que ya tienes (las mismas que ves en la galería del teléfono).
+  const F = (S.folders || []).filter((f) => f.count > 0);
+  v.append(el("h2", { class: "tools-sub" }, isMobile() ? "Álbumes del teléfono" : "Carpetas con fotos"),
+    el("p", { class: "muted" }, "Tus carpetas de siempre, tal como están en el disco. Toca una para verla."));
+  if (!F.length) v.append(el("p", { class: "hint" }, "Aún no hay carpetas. Pulsa «+» para añadir fotos."));
+  else v.append(el("div", { class: "cards" }, F.map((f) => el("button", { class: "card", onclick: () => openFolders([f]) },
+    el("div", { class: "cover" }, f.cover ? el("img", { src: fileSrc(f.cover), loading: "lazy", alt: "" }) : bigIcon(ICON.folder)),
+    el("div", { class: "card-title" }, f.folder.split("/").pop() || f.volume_label),
+    el("div", { class: "card-sub" }, `${f.count} foto${f.count === 1 ? "" : "s"}`,
+      f.folder.includes("/") ? ` · ${f.folder.split("/").slice(-2, -1)[0]}` : "")))));
 }
 async function newMyAlbum(photoIds) {
   const name = await promptDialog("Nuevo álbum", "", "Ponle un nombre, por ejemplo «Cumpleaños de mamá».");

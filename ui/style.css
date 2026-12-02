@@ -452,3 +452,23 @@ body, .viewer, .editor, .modal-back {
   body.mobile .sidebar .nav { flex: 1 1 0; min-width: 0; padding: 6px 2px; font-size: 10px !important; letter-spacing: -0.1px; }
   body.mobile .sidebar .nav .grow > span:first-child { max-width: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
 }
+
+/* ---------- ampliar en el visor ---------- */
+.v-media { overflow: hidden; touch-action: none; }
+.zoomwrap { width: 100%; height: 100%; display: grid; place-items: center; transform-origin: center; will-change: transform; }
+.zoomwrap img { max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+.v-media.zoomed { cursor: grab; }
+
+/* ---------- carpetas: seleccionar en vez de eliminar ---------- */
+.folder-row .fopen { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; background: none; border: 0; padding: 0; text-align: left; }
+.folder-row.on { background: var(--accent-soft); }
+.sel-toggle { flex: none; }
+.sel-toggle.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.sel-toggle svg { width: 16px; height: 16px; }
+.head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn.danger-ghost { color: var(--danger, #c5221f); }
+@media (max-width: 700px) {
+  .cards { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 10px !important; }
+  .cards .card-title { font-size: 13px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cards .card-sub { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}

@@ -1,0 +1,65 @@
+name: App Android
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: NDK
+        run: |
+          sdkmanager --install "ndk;27.0.12077973" "build-tools;34.0.0" "platforms;android-34"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Crear el proyecto Android
+        run: npx --yes @tauri-apps/cli@2 android init --ci
+      - name: Permisos, compartir y puente
+        run: python3 android/patch.py
+      - name: Compilar
+        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64 --target armv7 --ci
+      - name: Firmar
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          V=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "V=$V" >> "$GITHUB_ENV"
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -1)
+          echo "APK sin firmar: $APK"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > ks.jks
+          else
+            # Sin clave guardada: firma temporal (cada versión pedirá desinstalar la anterior).
+            echo "::warning::Sin clave de firma guardada; se usa una temporal."
+            KEYSTORE_PASSWORD=temporal123
+            keytool -genkeypair -keystore ks.jks -storetype JKS -alias appfotos -keyalg RSA -keysize 2048 \
+              -validity 20000 -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" -dname "CN=App Fotos"
+          fi
+          BT=$ANDROID_HOME/build-tools/34.0.0
+          $BT/zipalign -f -p 4 "$APK" aligned.apk
+          mkdir -p out
+          $BT/apksigner sign --ks ks.jks --ks-key-alias appfotos \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" --key-pass "pass:$KEYSTORE_PASSWORD" \
+            --out "out/AppFotos-$V.apk" aligned.apk
+          $BT/apksigner verify "out/AppFotos-$V.apk"
+          rm -f ks.jks
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AppFotos-${{ env.V }}-android
+          path: out/*.apk
+          if-no-files-found: error

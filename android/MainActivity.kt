@@ -1,0 +1,75 @@
+package es.appfotos.desktop
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import org.json.JSONArray
+import java.io.File
+
+class MainActivity : TauriActivity() {
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    webView.addJavascriptInterface(AppFotosBridge(this), "AppFotosAndroid")
+  }
+}
+
+/** Lo que la app web necesita de Android: permiso de archivos, compartir y avisar a la galería. */
+class AppFotosBridge(private val act: Activity) {
+  @JavascriptInterface
+  fun hasAllFilesAccess(): Boolean =
+    if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+    else ContextCompat.checkSelfPermission(act, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+  @JavascriptInterface
+  fun requestAllFilesAccess() {
+    act.runOnUiThread {
+      if (Build.VERSION.SDK_INT >= 30) {
+        try {
+          act.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + act.packageName)))
+        } catch (e: Exception) {
+          act.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }
+      } else {
+        ActivityCompat.requestPermissions(act, arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
+      }
+    }
+  }
+
+  @JavascriptInterface
+  fun share(json: String) {
+    val arr = JSONArray(json)
+    val uris = ArrayList<Uri>()
+    for (i in 0 until arr.length()) {
+      uris.add(FileProvider.getUriForFile(act, act.packageName + ".fileprovider", File(arr.getString(i))))
+    }
+    if (uris.isEmpty()) return
+    val intent = if (uris.size == 1) {
+      Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+    } else {
+      Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+    }
+    val first = arr.getString(0).lowercase()
+    intent.type = if (uris.size == 1 && (first.endsWith(".mp4") || first.endsWith(".3gp") || first.endsWith(".mov"))) "video/*" else "image/*"
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    act.runOnUiThread { act.startActivity(Intent.createChooser(intent, "Compartir")) }
+  }
+
+  /** Para que la galería del teléfono se entere de fotos movidas o eliminadas. */
+  @JavascriptInterface
+  fun scanFiles(json: String) {
+    val arr = JSONArray(json)
+    val paths = Array(arr.length()) { arr.getString(it) }
+    MediaScannerConnection.scanFile(act, paths, null, null)
+  }
+}

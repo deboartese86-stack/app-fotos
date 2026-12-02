@@ -562,6 +562,22 @@ fn move_start(
     Ok(())
 }
 
+/// Guarda la miniatura de un vídeo, sacada de un fotograma por la interfaz
+/// (el vídeo original no se toca).
+#[tauri::command]
+fn save_video_thumb(state: State<AppState>, photo_id: i64, jpeg: Vec<u8>, width: u32, height: u32) -> CmdResult<String> {
+    let cat = state.catalog.lock().unwrap();
+    let hash = cat.photo_hash(photo_id).map_err(err)?.ok_or("No existe")?;
+    let path = fotos_core::thumbs::thumb_path(&paths::thumbs_dir(&state.data_dir), &hash);
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(err)?;
+    }
+    std::fs::write(&path, &jpeg).map_err(err)?;
+    let p = path.to_string_lossy().into_owned();
+    cat.set_thumb(photo_id, &p, Some(width), Some(height)).map_err(err)?;
+    Ok(p)
+}
+
 #[tauri::command]
 fn version(app: AppHandle) -> String {
     app.package_info().version.to_string()
@@ -627,6 +643,7 @@ pub fn run() {
             move_plan,
             move_start,
             version,
+            save_video_thumb,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar App Fotos");

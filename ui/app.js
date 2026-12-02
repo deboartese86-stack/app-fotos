@@ -148,6 +148,8 @@ async function loadPhotos() {
     S.albumSuggestions = all.filter((p) => sug.has(p.id));
   } else if (k === "carpetas-sel") {
     S.photos = await invoke("timeline_folders", { folders: S.view.folders });
+  } else if (k === "recuerdo") {
+    S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => ymd(p.date) === S.view.day);
   } else if (k === "favoritas") {
     S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => p.favorite);
   } else {
@@ -176,6 +178,7 @@ function applySearch() {
   const tokens = q.split(/\s+/).filter((t) => t && t !== "de");
   S.shown = tokens.length ? S.photos.filter((p) => matches(p, tokens)) : S.photos;
   renderView();
+  queueVideoThumbs(S.shown);
 }
 
 // ---------- barra lateral ----------
@@ -248,6 +251,18 @@ function renderView() {
       el("h1", {}, S.view.title),
       S.photos.length ? groupDelete(S.photos.map((p) => p.id), "Eliminar toda la carpeta") : null));
   }
+  if (S.view.kind === "recuerdo") {
+    v.append(el("div", { class: "section-head" },
+      el("button", { class: "btn ghost", onclick: () => go({ kind: "fotos" }) }, "← Fotos"),
+      el("h1", {}, S.view.title)));
+  }
+  if (S.view.kind === "fotos" && !$("search").value) {
+    const mem = memories();
+    if (mem.length) v.append(el("div", { class: "memories" }, ...mem.map((m) => el("button", {
+      class: "memory", onclick: () => go({ kind: "recuerdo", day: m.day, title: m.title }),
+    }, m.cover?.thumb ? el("img", { src: fileSrc(m.cover.thumb), alt: "", class: m.cover.rotation ? `rot${m.cover.rotation}` : false }) : null,
+      el("span", {}, el("strong", {}, m.title), el("small", {}, `${m.count} foto${m.count > 1 ? "s" : ""}`))))));
+  }
   if (S.photos.length) v.append(sortBar());
 
   if (!S.photos.length && S.view.kind === "fotos") {
@@ -269,6 +284,45 @@ function renderView() {
   else renderByDate(v);
 }
 
+/// «Un día como hoy»: fotos de este mismo día en años anteriores.
+function memories() {
+  const now = new Date();
+  const md = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const byDay = new Map();
+  for (const p of S.photos) {
+    const d = ymd(p.date);
+    if (d.slice(5) !== md || Number(d.slice(0, 4)) >= now.getFullYear()) continue;
+    if (!byDay.has(d)) byDay.set(d, []);
+    byDay.get(d).push(p);
+  }
+  return [...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([day, list]) => {
+    const years = now.getFullYear() - Number(day.slice(0, 4));
+    return { day, count: list.length, cover: list.find((p) => p.thumb) || list[0],
+      title: `Hace ${years} año${years > 1 ? "s" : ""}` };
+  });
+}
+
+// ---------- presentación ----------
+let slideTimer = null;
+function startSlideshow(from = 0) {
+  if (!S.shown.length) return;
+  openViewer(from);
+  $("viewer").classList.add("slideshow");
+  $("viewer").classList.remove("with-info");
+  clearInterval(slideTimer);
+  slideTimer = setInterval(() => {
+    if ($("viewer").hidden) return stopSlideshow();
+    if (S.viewerIndex >= S.shown.length - 1) { S.viewerIndex = -1; }
+    step(1);
+  }, 4000);
+  toast("Presentación: toca la foto o pulsa Esc para salir.", 2500);
+}
+function stopSlideshow() {
+  clearInterval(slideTimer);
+  slideTimer = null;
+  $("viewer").classList.remove("slideshow");
+}
+
 function sortBar(onlySelectAll = false) {
   const b = (id, label) => el("button", {
     class: `seg${S.sortBy === id ? " on" : ""}`,
@@ -276,6 +330,8 @@ function sortBar(onlySelectAll = false) {
   }, label);
   return el("div", { class: "sortbar" }, ...(onlySelectAll ? [] : [el("span", { class: "muted" }, "Ordenar por"), b("fecha", "Fecha"), b("lugar", "Lugar")]),
     el("span", { class: "grow" }),
+    onlySelectAll ? null : el("button", { class: "btn small", title: "Ver las fotos una tras otra", onclick: () => startSlideshow(0) },
+      icon(ICON.play), "Presentación"),
     el("button", { class: "btn small", onclick: () => {
       const all = S.shown.map((p) => p.id);
       const every = all.every((id) => S.selected.has(id));
@@ -737,6 +793,7 @@ async function openViewer(i) {
   $("v-close").focus();
 }
 function closeViewer() {
+  stopSlideshow();
   $("viewer").hidden = true;
   $("v-media").replaceChildren();
   S.viewerIndex = -1;
@@ -839,6 +896,67 @@ async function pathsOf(photoIds, fileIds = []) {
     if (l) out.push(l.full_path);
   }
   return out;
+}
+
+// ---------- miniaturas de vídeo (un fotograma, hecho aquí; el vídeo no se toca) ----------
+const videoThumbQueue = [];
+const videoThumbTried = new Set();
+let videoThumbBusy = false;
+function queueVideoThumbs(list) {
+  for (const p of list) {
+    if (p.kind === "video" && !p.thumb && !p.offline && !videoThumbTried.has(p.id)) {
+      videoThumbTried.add(p.id);
+      videoThumbQueue.push(p);
+    }
+  }
+  if (!videoThumbBusy) nextVideoThumb();
+}
+async function nextVideoThumb() {
+  const p = videoThumbQueue.shift();
+  if (!p) { videoThumbBusy = false; return; }
+  videoThumbBusy = true;
+  try {
+    const path = await invoke("original_path", { photoId: p.id });
+    if (path) {
+      const shot = await grabFrame(fileSrc(path));
+      if (shot) {
+        const thumb = await invoke("save_video_thumb", { photoId: p.id, jpeg: shot.bytes, width: shot.w, height: shot.h });
+        p.thumb = thumb; p.width ??= shot.w; p.height ??= shot.h;
+        document.querySelectorAll(`.tile[data-id="${p.id}"]`).forEach((t) => {
+          const nt = tile(p, Number(S.shown.indexOf(p)));
+          if (t.classList.contains("selected")) nt.classList.add("selected");
+          t.replaceWith(nt);
+        });
+      }
+    }
+  } catch {}
+  setTimeout(nextVideoThumb, 50);
+}
+function grabFrame(src) {
+  return new Promise((resolve) => {
+    const v = document.createElement("video");
+    v.crossOrigin = "anonymous";
+    v.muted = true; v.preload = "auto"; v.playsInline = true;
+    const done = (r) => { clearTimeout(to); v.removeAttribute("src"); v.load(); resolve(r); };
+    const to = setTimeout(() => done(null), 15000);
+    v.onerror = () => done(null);
+    v.onloadedmetadata = () => { v.currentTime = Math.min(1, (v.duration || 2) / 3); };
+    v.onseeked = () => {
+      try {
+        const w = v.videoWidth, h = v.videoHeight;
+        if (!w || !h) return done(null);
+        const k = Math.min(1, 360 / Math.max(w, h));
+        const c = document.createElement("canvas");
+        c.width = Math.round(w * k); c.height = Math.round(h * k);
+        c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+        c.toBlob(async (b) => {
+          if (!b) return done(null);
+          done({ bytes: Array.from(new Uint8Array(await b.arrayBuffer())), w, h });
+        }, "image/jpeg", 0.8);
+      } catch { done(null); }
+    };
+    v.src = src;
+  });
 }
 
 // ---------- favoritas (solo una marca en el catálogo) ----------
@@ -1169,6 +1287,7 @@ document.querySelectorAll(".nav[data-view]").forEach((b) =>
   b.addEventListener("click", () => go({ kind: b.dataset.view })));
 
 $("v-close").addEventListener("click", closeViewer);
+$("v-media").addEventListener("click", () => { if (slideTimer) closeViewer(); });
 $("sel-clear").addEventListener("click", clearSelection);
 $("sel-rotate").addEventListener("click", () => safe(() => rotate([...S.selected])));
 $("sel-fav").addEventListener("click", () => safe(selectionFavorite));

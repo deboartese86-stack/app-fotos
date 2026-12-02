@@ -632,6 +632,19 @@ impl Catalog {
         Ok(())
     }
 
+    /// Miniatura creada después (p. ej. la de un vídeo, hecha por la interfaz).
+    pub fn set_thumb(&self, photo_id: i64, thumb: &str, width: Option<u32>, height: Option<u32>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE photos SET thumb = ?2, width = COALESCE(width, ?3), height = COALESCE(height, ?4) WHERE id = ?1",
+            params![photo_id, thumb, width, height],
+        )?;
+        Ok(())
+    }
+
+    pub fn photo_hash(&self, photo_id: i64) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT hash FROM photos WHERE id = ?1", [photo_id], |r| r.get(0)).optional()?)
+    }
+
     /// Ruta completa actual de un archivo y si su unidad está conectada.
     pub fn file_path(&self, file_id: i64) -> Result<Option<(String, bool)>> {
         Ok(self

@@ -11,9 +11,11 @@ pub mod catalog;
 pub mod delete;
 pub mod error;
 pub mod metadata;
+pub mod moving;
 pub mod paths;
 pub mod places;
 pub mod scanner;
+pub mod space;
 pub mod thumbs;
 pub mod volume;
 

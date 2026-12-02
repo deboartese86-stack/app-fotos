@@ -116,7 +116,58 @@ mod imp {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "android")]
+mod imp {
+    //! Android: la memoria interna es `/storage/emulated/0` y cada tarjeta SD
+    //! aparece como `/storage/XXXX-XXXX` (su número de serie, estable aunque
+    //! se saque y se vuelva a meter).
+    use super::*;
+
+    pub const INTERNAL: &str = "/storage/emulated/0";
+
+    fn roots() -> Vec<VolumeInfo> {
+        let mut v = vec![VolumeInfo {
+            key: "ANDROID-INTERNAL".into(),
+            label: "Memoria interna".into(),
+            mount_root: PathBuf::from(INTERNAL),
+            removable: false,
+        }];
+        if let Ok(rd) = std::fs::read_dir("/storage") {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                // Las tarjetas tienen nombres tipo «1A2B-3C4D».
+                let looks_like_card = name.len() == 9
+                    && name.as_bytes()[4] == b'-'
+                    && name.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
+                if looks_like_card && e.path().is_dir() {
+                    v.push(VolumeInfo {
+                        key: format!("ANDROID-SD-{name}"),
+                        label: "Tarjeta SD".into(),
+                        mount_root: e.path(),
+                        removable: true,
+                    });
+                }
+            }
+        }
+        v
+    }
+
+    impl VolumeResolver for SystemVolumes {
+        fn resolve(&self, path: &Path) -> Result<VolumeInfo> {
+            roots()
+                .into_iter()
+                .filter(|v| path.starts_with(&v.mount_root))
+                .max_by_key(|v| v.mount_root.as_os_str().len())
+                .ok_or_else(|| Error::Volume(path.display().to_string()))
+        }
+
+        fn connected(&self) -> Vec<VolumeInfo> {
+            roots()
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
 mod imp {
     //! Solo para desarrollo y pruebas en Linux: usa el punto de montaje y el
     //! id de dispositivo.

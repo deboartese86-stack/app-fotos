@@ -65,6 +65,33 @@ pub struct PhotoRow {
     pub rotation: i64,
     /// Ciudad o pueblo (solo si la foto tiene GPS).
     pub place: Option<String>,
+    pub favorite: bool,
+    /// Tamaño del archivo (de una de sus copias), en bytes.
+    pub size: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TrashRow {
+    pub file_id: i64,
+    pub photo: Option<PhotoRow>,
+    pub name: String,
+    pub original_path: String,
+    pub trashed_at: String,
+    pub days_left: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SpaceReport {
+    /// Bytes que ocupan las copias repetidas (sin contar una de cada).
+    pub duplicates_bytes: i64,
+    pub duplicates_files: i64,
+    pub blurry_bytes: i64,
+    pub blurry_count: i64,
+    pub screenshots_bytes: i64,
+    pub screenshots_count: i64,
+    pub big_videos: Vec<(i64, i64)>, // (photo_id, bytes)
+    pub trash_bytes: i64,
+    pub trash_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,7 +179,8 @@ CREATE TABLE IF NOT EXISTS photos (
     place         TEXT,
     place_region  TEXT,
     place_cc      TEXT,
-    place_checked INTEGER NOT NULL DEFAULT 0
+    place_checked INTEGER NOT NULL DEFAULT 0,
+    favorite      INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS photos_date ON photos (COALESCE(user_taken_at, taken_at));
 
@@ -163,7 +191,7 @@ CREATE TABLE IF NOT EXISTS files (
     size       INTEGER NOT NULL,
     mtime_ns   INTEGER NOT NULL,
     photo_id   INTEGER REFERENCES photos(id),
-    status     TEXT NOT NULL,          -- ok | unreadable | missing
+    status     TEXT NOT NULL,          -- ok | unreadable | missing | trashed
     error      TEXT,
     scan_gen   INTEGER NOT NULL,
     UNIQUE (volume_id, rel_path)
@@ -186,6 +214,12 @@ CREATE TABLE IF NOT EXISTS album_rejected (
     album_id  INTEGER NOT NULL,
     photo_id  INTEGER NOT NULL,
     PRIMARY KEY (album_id, photo_id)
+);
+
+CREATE TABLE IF NOT EXISTS trash (
+    file_id     INTEGER PRIMARY KEY REFERENCES files(id),
+    trash_rel   TEXT NOT NULL,         -- ruta dentro de la unidad, en .AppFotosPapelera
+    trashed_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -447,7 +481,7 @@ impl Catalog {
         };
         Ok(self.conn.execute(
             "UPDATE files SET status = 'missing'
-             WHERE volume_id = ?1 AND scan_gen < ?2 AND status != 'missing'
+             WHERE volume_id = ?1 AND scan_gen < ?2 AND status NOT IN ('missing', 'trashed')
                AND rel_path LIKE ?3 ESCAPE '\\'",
             params![volume_id, gen, like],
         )?)
@@ -475,7 +509,8 @@ impl Catalog {
                     (SELECT f.rel_path FROM files f WHERE f.photo_id = p.id AND f.status = 'ok' ORDER BY f.rel_path LIMIT 1),
                     NOT EXISTS (SELECT 1 FROM files f JOIN volumes v ON v.id = f.volume_id
                                 WHERE f.photo_id = p.id AND f.status = 'ok' AND v.connected = 1),
-                    p.user_rotation, p.place
+                    p.user_rotation, p.place, p.favorite,
+                    (SELECT f.size FROM files f WHERE f.photo_id = p.id AND f.status = 'ok' LIMIT 1)
              FROM photos p
              WHERE EXISTS (SELECT 1 FROM files f WHERE f.photo_id = p.id AND f.status = 'ok'
                            AND (?1 IS NULL OR f.volume_id = ?1))
@@ -500,6 +535,8 @@ impl Catalog {
                 offline: r.get(11)?,
                 rotation: r.get(12)?,
                 place: r.get(13)?,
+                favorite: r.get(14)?,
+                size: r.get::<_, Option<i64>>(15)?.unwrap_or(0),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -613,6 +650,62 @@ impl Catalog {
                 },
             )
             .optional()?)
+    }
+
+    /// (unidad, ruta relativa, ruta completa, unidad conectada) de una copia.
+    pub fn file_info(&self, file_id: i64) -> Result<Option<(i64, String, String, bool)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT f.volume_id, f.rel_path, v.mount_root, v.connected FROM files f
+                 JOIN volumes v ON v.id = f.volume_id WHERE f.id = ?1 AND f.status = 'ok'",
+                [file_id],
+                |r| {
+                    let rel: String = r.get(1)?;
+                    let root: String = r.get(2)?;
+                    let full = crate::paths::from_rel(Path::new(&root), &rel).to_string_lossy().into_owned();
+                    Ok((r.get(0)?, rel, full, r.get(3)?))
+                },
+            )
+            .optional()?)
+    }
+
+    /// Raíz actual de una unidad, si está conectada.
+    pub fn volume_root(&self, volume_id: i64) -> Result<Option<PathBuf>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT mount_root FROM volumes WHERE id = ?1 AND connected = 1",
+                [volume_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .map(PathBuf::from))
+    }
+
+    /// La copia se ha movido a otra unidad desde la app.
+    pub fn relocate_file(&self, file_id: i64, volume_id: i64, rel_path: &str) -> Result<()> {
+        // Si el catálogo ya tenía una fila para el destino (antigua), se sustituye.
+        self.conn.execute(
+            "DELETE FROM files WHERE volume_id = ?1 AND rel_path = ?2 AND id != ?3",
+            params![volume_id, rel_path, file_id],
+        )?;
+        self.conn.execute(
+            "UPDATE files SET volume_id = ?2, rel_path = ?3 WHERE id = ?1",
+            params![file_id, volume_id, rel_path],
+        )?;
+        // Que los próximos escaneos de esa unidad incluyan la carpeta de destino.
+        let folder = rel_path.rsplit_once('/').map(|x| x.0).unwrap_or("");
+        let covered: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sources WHERE volume_id = ?1
+                AND (rel_path = '' OR ?2 = rel_path OR ?2 LIKE rel_path || '/%'))",
+            params![volume_id, folder],
+            |r| r.get(0),
+        )?;
+        if !covered {
+            self.add_source(volume_id, folder)?;
+        }
+        Ok(())
     }
 
     /// El archivo se ha enviado a la Papelera desde la app.
@@ -933,6 +1026,170 @@ impl Catalog {
         Ok(out)
     }
 
+    // ---------- favoritas ----------
+
+    pub fn set_favorite(&self, photo_ids: &[i64], fav: bool) -> Result<()> {
+        for id in photo_ids {
+            self.conn.execute("UPDATE photos SET favorite = ?2 WHERE id = ?1", params![id, fav])?;
+        }
+        Ok(())
+    }
+
+    // ---------- papelera propia (móvil) ----------
+
+    pub fn mark_trashed(&self, file_id: i64, trash_rel: &str) -> Result<()> {
+        self.conn.execute("UPDATE files SET status = 'trashed' WHERE id = ?1", [file_id])?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO trash (file_id, trash_rel) VALUES (?1, ?2)",
+            params![file_id, trash_rel],
+        )?;
+        Ok(())
+    }
+
+    /// (file_id, unidad, ruta original relativa, ruta en la papelera, raíz de la unidad si conectada, días desde que se borró)
+    pub fn trash_entries(&self) -> Result<Vec<(i64, i64, String, String, Option<String>, String, i64)>> {
+        let mut st = self.conn.prepare(
+            "SELECT t.file_id, f.volume_id, f.rel_path, t.trash_rel,
+                    CASE WHEN v.connected = 1 THEN v.mount_root END, t.trashed_at,
+                    CAST(julianday('now') - julianday(t.trashed_at) AS INTEGER)
+             FROM trash t JOIN files f ON f.id = t.file_id JOIN volumes v ON v.id = f.volume_id
+             ORDER BY t.trashed_at DESC",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn trash_rows(&self) -> Result<Vec<TrashRow>> {
+        let photos = {
+            let mut st = self.conn.prepare("SELECT f.id, f.photo_id FROM trash t JOIN files f ON f.id = t.file_id")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?)))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut out = Vec::new();
+        for (fid, _vid, rel, _trel, root, at, days) in self.trash_entries()? {
+            let pid = photos.iter().find(|x| x.0 == fid).and_then(|x| x.1);
+            let photo = match pid {
+                Some(pid) => self.photo_row_any(pid)?,
+                None => None,
+            };
+            out.push(TrashRow {
+                file_id: fid,
+                photo,
+                name: rel.rsplit('/').next().unwrap_or(&rel).to_string(),
+                original_path: root
+                    .map(|r| crate::paths::from_rel(Path::new(&r), &rel).to_string_lossy().into_owned())
+                    .unwrap_or_else(|| rel.clone()),
+                trashed_at: at,
+                days_left: (30 - days).max(0),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Datos de una foto aunque no tenga copias visibles (p. ej. en la papelera).
+    pub fn photo_row_any(&self, photo_id: i64) -> Result<Option<PhotoRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, hash, kind, COALESCE(user_taken_at, taken_at), date_source, width, height, thumb,
+                        user_rotation, favorite
+                 FROM photos WHERE id = ?1",
+                [photo_id],
+                |r| {
+                    let src: String = r.get(4)?;
+                    Ok(PhotoRow {
+                        id: r.get(0)?,
+                        hash: r.get(1)?,
+                        kind: r.get(2)?,
+                        date: r.get(3)?,
+                        date_approx: src == "file" || src == "filename",
+                        date_source: src,
+                        lat: None,
+                        lon: None,
+                        width: r.get(5)?,
+                        height: r.get(6)?,
+                        thumb: r.get(7)?,
+                        name: String::new(),
+                        offline: false,
+                        rotation: r.get(8)?,
+                        place: None,
+                        favorite: r.get(9)?,
+                        size: 0,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn untrash(&self, file_id: i64, rel_path: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM trash WHERE file_id = ?1", [file_id])?;
+        self.conn.execute(
+            "UPDATE files SET status = 'ok', rel_path = ?2 WHERE id = ?1",
+            params![file_id, rel_path],
+        )?;
+        Ok(())
+    }
+
+    pub fn forget_trashed(&self, file_id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM trash WHERE file_id = ?1", [file_id])?;
+        self.conn.execute("UPDATE files SET status = 'missing' WHERE id = ?1", [file_id])?;
+        Ok(())
+    }
+
+    // ---------- liberar espacio ----------
+
+    pub fn space_report(&self, blur_threshold: f64, big_video_bytes: i64) -> Result<SpaceReport> {
+        let mut r = SpaceReport::default();
+        let (b, n): (Option<i64>, i64) = self.conn.query_row(
+            "SELECT SUM(size), COUNT(*) FROM files f WHERE f.status = 'ok' AND f.photo_id IS NOT NULL
+               AND f.id != (SELECT MIN(f2.id) FROM files f2 WHERE f2.photo_id = f.photo_id AND f2.status = 'ok')",
+            [],
+            |x| Ok((x.get(0)?, x.get(1)?)),
+        )?;
+        r.duplicates_bytes = b.unwrap_or(0);
+        r.duplicates_files = n;
+        let (b, n): (Option<i64>, i64) = self.conn.query_row(
+            "SELECT SUM(f.size), COUNT(DISTINCT p.id) FROM photos p JOIN files f ON f.photo_id = p.id AND f.status = 'ok'
+             WHERE p.kind = 'image' AND p.review_ok = 0 AND p.sharpness IS NOT NULL AND p.sharpness < ?1",
+            [blur_threshold],
+            |x| Ok((x.get(0)?, x.get(1)?)),
+        )?;
+        r.blurry_bytes = b.unwrap_or(0);
+        r.blurry_count = n;
+        let (b, n): (Option<i64>, i64) = self.conn.query_row(
+            "SELECT SUM(f.size), COUNT(DISTINCT f.photo_id) FROM files f WHERE f.status = 'ok' AND (
+                lower(f.rel_path) LIKE '%screenshot%' OR lower(f.rel_path) LIKE '%captura%')",
+            [],
+            |x| Ok((x.get(0)?, x.get(1)?)),
+        )?;
+        r.screenshots_bytes = b.unwrap_or(0);
+        r.screenshots_count = n;
+        let mut st = self.conn.prepare(
+            "SELECT p.id, MAX(f.size) FROM photos p JOIN files f ON f.photo_id = p.id AND f.status = 'ok'
+             WHERE p.kind = 'video' GROUP BY p.id HAVING MAX(f.size) >= ?1 ORDER BY 2 DESC LIMIT 200",
+        )?;
+        let rows = st.query_map([big_video_bytes], |x| Ok((x.get(0)?, x.get(1)?)))?;
+        r.big_videos = rows.collect::<std::result::Result<_, _>>()?;
+        let (b, n): (Option<i64>, i64) = self.conn.query_row(
+            "SELECT SUM(f.size), COUNT(*) FROM trash t JOIN files f ON f.id = t.file_id",
+            [],
+            |x| Ok((x.get(0)?, x.get(1)?)),
+        )?;
+        r.trash_bytes = b.unwrap_or(0);
+        r.trash_count = n;
+        Ok(r)
+    }
+
+    /// Ids de fotos que parecen capturas de pantalla.
+    pub fn screenshot_ids(&self) -> Result<Vec<i64>> {
+        let mut st = self.conn.prepare(
+            "SELECT DISTINCT photo_id FROM files WHERE status = 'ok' AND photo_id IS NOT NULL AND (
+                lower(rel_path) LIKE '%screenshot%' OR lower(rel_path) LIKE '%captura%')",
+        )?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn unreadable(&self) -> Result<Vec<(String, String)>> {
         let mut st = self.conn.prepare(
             "SELECT v.mount_root, f.rel_path, COALESCE(f.error, '') FROM files f
@@ -976,6 +1233,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("place_region", "TEXT"),
         ("place_cc", "TEXT"),
         ("place_checked", "INTEGER NOT NULL DEFAULT 0"),
+        ("favorite", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         if !cols.iter().any(|c| c == col) {
             conn.execute_batch(&format!("ALTER TABLE photos ADD COLUMN {col} {ty}"))?;

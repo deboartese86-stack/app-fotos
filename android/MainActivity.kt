@@ -28,7 +28,29 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: android.os.Bundle?) {
     super.onCreate(savedInstanceState)
+    fitSystemBars()
     handleView(intent)
+  }
+
+  /** Que la app no quede debajo de la cámara, la barra de estado ni los botones del teléfono. */
+  private fun fitSystemBars() {
+    val root = findViewById<android.view.View>(android.R.id.content)
+    val dark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+      android.content.res.Configuration.UI_MODE_NIGHT_YES
+    root.setBackgroundColor(if (dark) android.graphics.Color.rgb(0x17, 0x19, 0x1c) else android.graphics.Color.WHITE)
+    androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
+      isAppearanceLightStatusBars = !dark
+      isAppearanceLightNavigationBars = !dark
+    }
+    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+      val t = androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+        androidx.core.view.WindowInsetsCompat.Type.displayCutout() or
+        androidx.core.view.WindowInsetsCompat.Type.ime()
+      val b = insets.getInsets(t)
+      v.setPadding(b.left, b.top, b.right, b.bottom)
+      androidx.core.view.WindowInsetsCompat.CONSUMED
+    }
+    androidx.core.view.ViewCompat.requestApplyInsets(root)
   }
 
   override fun onNewIntent(intent: Intent) {

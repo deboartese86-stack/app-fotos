@@ -19,6 +19,7 @@ pub mod private;
 pub mod scanner;
 pub mod space;
 pub mod thumbs;
+pub mod transfer;
 pub mod volume;
 
 pub use catalog::Catalog;

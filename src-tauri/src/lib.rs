@@ -17,6 +17,8 @@ struct AppState {
     cancel: Arc<AtomicBool>,
     /// Carpeta privada abierta (se cierra al salir de la app o con «Cerrar»).
     private_open: AtomicBool,
+    /// Ordenador: recepción de fotos del teléfono activa.
+    receiver: Mutex<Option<fotos_core::transfer::Receiver>>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -619,6 +621,162 @@ fn backup_start(app: AppHandle, state: State<AppState>, dest: String) -> CmdResu
     Ok(())
 }
 
+// ---------- pasar fotos del teléfono al ordenador ----------
+
+#[derive(Serialize)]
+struct ReceiveInfo {
+    code: String,
+    name: String,
+    ips: Vec<String>,
+    port: u16,
+}
+
+/// Ordenador: empieza a recibir fotos en `dest`. Devuelve el código a escribir en el teléfono.
+#[tauri::command]
+fn receive_start(app: AppHandle, state: State<AppState>, dest: String) -> CmdResult<ReceiveInfo> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64 ^ d.as_secs())
+        .unwrap_or(0);
+    let code = format!("{:06}", (nanos.wrapping_mul(2654435761)) % 1_000_000);
+    let mut slot = state.receiver.lock().unwrap();
+    *slot = None; // cierra uno anterior
+    let rx = fotos_core::transfer::start_receiver(PathBuf::from(&dest), code.clone(), move |r| {
+        let _ = app.emit("receive-file", r);
+    })
+    .map_err(|e| format!("No se pudo empezar a recibir: {e}"))?;
+    *slot = Some(rx);
+    Ok(ReceiveInfo {
+        code,
+        name: fotos_core::transfer::computer_name(),
+        ips: fotos_core::transfer::local_ips(),
+        port: fotos_core::transfer::PORT,
+    })
+}
+
+#[tauri::command]
+fn receive_stop(state: State<AppState>) {
+    *state.receiver.lock().unwrap() = None;
+}
+
+#[tauri::command]
+async fn find_computers() -> Vec<fotos_core::transfer::Computer> {
+    tauri::async_runtime::spawn_blocking(|| fotos_core::transfer::discover(std::time::Duration::from_secs(3)))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn computer_hello(addr: String, code: String) -> CmdResult<String> {
+    tauri::async_runtime::spawn_blocking(move || fotos_core::transfer::hello(&addr, &code))
+        .await
+        .map_err(err)?
+}
+
+#[derive(Serialize, Default)]
+struct SendPlan {
+    to_send: usize,
+    bytes: u64,
+    already: usize,
+}
+
+fn photos_to_send(cat: &Catalog, photo_ids: &[i64]) -> CmdResult<(Vec<(PathBuf, String, Option<String>, u64)>, usize)> {
+    let sent = cat.sent_hashes().map_err(err)?;
+    let mut all = cat.timeline(None).map_err(err)?;
+    if !photo_ids.is_empty() {
+        all.retain(|p| photo_ids.contains(&p.id));
+    }
+    let mut out = Vec::new();
+    let mut already = 0;
+    for p in all {
+        if sent.contains(&p.hash) {
+            already += 1;
+            continue;
+        }
+        if let Some(l) = cat.locations(p.id).map_err(err)?.into_iter().find(|l| l.connected) {
+            let path = PathBuf::from(&l.full_path);
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            out.push((path, p.hash, p.date, size));
+        }
+    }
+    Ok((out, already))
+}
+
+/// Cuántas fotos faltan por pasar al ordenador (de las elegidas o de todas).
+#[tauri::command]
+fn send_plan(state: State<AppState>, photo_ids: Vec<i64>) -> CmdResult<SendPlan> {
+    let (list, already) = photos_to_send(&state.catalog.lock().unwrap(), &photo_ids)?;
+    Ok(SendPlan { to_send: list.len(), bytes: list.iter().map(|x| x.3).sum(), already })
+}
+
+#[derive(Clone, Serialize)]
+struct SendDone {
+    sent: usize,
+    already: usize,
+    failed: Vec<String>,
+    cancelled: bool,
+    error: Option<String>,
+}
+
+/// Teléfono: envía las fotos al ordenador. Copia: nada se borra del teléfono.
+#[tauri::command]
+fn send_start(app: AppHandle, state: State<AppState>, addr: String, code: String, photo_ids: Vec<i64>) -> CmdResult<()> {
+    let (list, _) = photos_to_send(&state.catalog.lock().unwrap(), &photo_ids)?;
+    if state.scanning.swap(true, Ordering::SeqCst) {
+        return Err("Espera a que termine la tarea en curso.".into());
+    }
+    state.cancel.store(false, Ordering::SeqCst);
+    let data_dir = state.data_dir.clone();
+    let scanning = state.scanning.clone();
+    let cancel = state.cancel.clone();
+    std::thread::spawn(move || {
+        let mut done = SendDone { sent: 0, already: 0, failed: vec![], cancelled: false, error: None };
+        match Catalog::open(&paths::catalog_path(&data_dir)) {
+            Ok(cat) => {
+                let total = list.len();
+                for (i, (path, hash, date, _)) in list.iter().enumerate() {
+                    if cancel.load(Ordering::Relaxed) {
+                        done.cancelled = true;
+                        break;
+                    }
+                    let _ = app.emit("send-progress", fotos_core::moving::MoveProgress {
+                        done: i,
+                        total,
+                        current: path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    });
+                    match fotos_core::transfer::send_file(&addr, &code, path, hash, date.as_deref()) {
+                        Ok(new) => {
+                            let _ = cat.mark_sent(hash);
+                            if new { done.sent += 1 } else { done.already += 1 }
+                        }
+                        Err(e) => {
+                            // Si el ordenador ya no responde, no seguir intentando una a una.
+                            let stop = e.contains("conectar") || e.contains("refused") || e.contains("código");
+                            done.failed.push(e);
+                            if stop || done.failed.len() >= 5 {
+                                done.error = done.failed.last().cloned();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => done.error = Some(e.to_string()),
+        }
+        scanning.store(false, Ordering::SeqCst);
+        let _ = app.emit("send-done", done);
+    });
+    Ok(())
+}
+
+/// Fotos que ya están a salvo en el ordenador (para poder liberar espacio).
+#[tauri::command]
+fn sent_photo_ids(state: State<AppState>) -> CmdResult<Vec<i64>> {
+    let cat = state.catalog.lock().unwrap();
+    let sent = cat.sent_hashes().map_err(err)?;
+    Ok(cat.timeline(None).map_err(err)?.into_iter().filter(|p| sent.contains(&p.hash)).map(|p| p.id).collect())
+}
+
 // ---------- carpeta privada ----------
 
 #[derive(Serialize)]
@@ -705,6 +863,7 @@ pub fn run() {
                 scanning: Arc::new(AtomicBool::new(false)),
                 cancel: Arc::new(AtomicBool::new(false)),
                 private_open: AtomicBool::new(false),
+                receiver: Mutex::new(None),
             });
             Ok(())
         })
@@ -752,6 +911,13 @@ pub fn run() {
             set_private,
             backup_plan,
             backup_start,
+            receive_start,
+            receive_stop,
+            find_computers,
+            computer_hello,
+            send_plan,
+            send_start,
+            sent_photo_ids,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar App Fotos");

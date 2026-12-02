@@ -217,6 +217,11 @@ CREATE TABLE IF NOT EXISTS album_rejected (
     PRIMARY KEY (album_id, photo_id)
 );
 
+CREATE TABLE IF NOT EXISTS sent_pc (
+    hash    TEXT PRIMARY KEY,          -- fotos ya guardadas en el ordenador
+    at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS trash (
     file_id     INTEGER PRIMARY KEY REFERENCES files(id),
     trash_rel   TEXT NOT NULL,         -- ruta dentro de la unidad, en .AppFotosPapelera
@@ -1070,6 +1075,19 @@ impl Catalog {
             None => self.conn.execute("DELETE FROM meta WHERE k = ?1", [k])?,
         };
         Ok(())
+    }
+
+    // ---------- enviadas al ordenador ----------
+
+    pub fn mark_sent(&self, hash: &str) -> Result<()> {
+        self.conn.execute("INSERT OR IGNORE INTO sent_pc (hash) VALUES (?1)", [hash])?;
+        Ok(())
+    }
+
+    pub fn sent_hashes(&self) -> Result<std::collections::HashSet<String>> {
+        let mut st = self.conn.prepare("SELECT hash FROM sent_pc")?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     // ---------- favoritas ----------

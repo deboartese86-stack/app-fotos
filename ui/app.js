@@ -114,9 +114,10 @@ async function loadPhotos() {
     S.review = await invoke("review");
     S.space = await invoke("space").catch(() => null);
     S.reviewTab ??= "espacio";
-    if (S.reviewTab === "capturas" || S.reviewTab === "videos") {
+    S.sentIds = isMobile() ? await invoke("sent_photo_ids").catch(() => []) : [];
+    if (S.reviewTab === "capturas" || S.reviewTab === "videos" || S.reviewTab === "enpc") {
       const all = await invoke("timeline", { volumeId: null });
-      const ids = new Set(S.reviewTab === "capturas" ? (S.space?.screenshots || []) : (S.space?.report.big_videos || []).map(([id]) => id));
+      const ids = new Set(S.reviewTab === "capturas" ? (S.space?.screenshots || []) : S.reviewTab === "enpc" ? S.sentIds : (S.space?.report.big_videos || []).map(([id]) => id));
       S.shown = all.filter((p) => ids.has(p.id));
       if (S.reviewTab === "videos") S.shown.sort((a, b) => b.size - a.size);
     } else {
@@ -617,15 +618,19 @@ function renderReview(v) {
       tab("duplicadas", "Duplicadas", R.duplicates.length),
       tab("borrosas", "Borrosas", R.blurry.length),
       tab("capturas", "Capturas de pantalla", sp ? sp.screenshots_count : 0),
-      tab("videos", "Vídeos grandes", sp ? sp.big_videos.length : 0)),
+      tab("videos", "Vídeos grandes", sp ? sp.big_videos.length : 0),
+      isMobile() ? tab("enpc", "Ya en el ordenador", (S.sentIds || []).length) : null),
   );
   if (S.reviewTab === "espacio") return renderSpace(v);
-  if (S.reviewTab === "capturas" || S.reviewTab === "videos") {
+  if (S.reviewTab === "capturas" || S.reviewTab === "videos" || S.reviewTab === "enpc") {
     const isCap = S.reviewTab === "capturas";
-    v.append(el("p", { class: "hint" }, isCap
-      ? "Muchas capturas son útiles, así que nunca se borran solas. Toca las que ya no necesites para seleccionarlas y pulsa «Eliminar»."
-      : "Vídeos de más de 100 MB, del más grande al más pequeño. Selecciona los que quieras eliminar o mover a otra unidad."));
-    if (!S.shown.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, isCap ? "No hay capturas de pantalla." : "No hay vídeos grandes."));
+    const txt = {
+      capturas: ["Muchas capturas son útiles, así que nunca se borran solas. Toca las que ya no necesites para seleccionarlas y pulsa «Eliminar».", "No hay capturas de pantalla."],
+      videos: ["Vídeos de más de 100 MB, del más grande al más pequeño. Selecciona los que quieras eliminar o mover a otra unidad.", "No hay vídeos grandes."],
+      enpc: ["Estas fotos ya tienen una copia en tu ordenador. Si necesitas espacio, selecciona las que quieras quitar del teléfono y pulsa «Eliminar».", "Todavía no has enviado fotos al ordenador."],
+    }[S.reviewTab];
+    v.append(el("p", { class: "hint" }, txt[0]));
+    if (!S.shown.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, txt[1]));
     v.classList.add("selecting");
     v.append(sortBar(true));
     const grid = el("div", { class: "grid" });
@@ -1036,6 +1041,87 @@ listen("backup-done", async (e) => {
   toast(`${report.cancelled ? "Copia cancelada" : "Copia terminada"}: ${report.copied} copiadas.${extra}`, 8000);
 });
 
+// ---------- pasar fotos del teléfono al ordenador (red de casa) ----------
+async function receiveFlow() {
+  const dest = await invoke("plugin:dialog|open", {
+    options: { directory: true, multiple: false, title: "¿En qué carpeta guardo las fotos del teléfono?" },
+  }).catch(() => null);
+  if (!dest) return;
+  const info = await invoke("receive_start", { dest }).catch((e) => { toast(String(e), 8000); return null; });
+  if (!info) return;
+  let n = 0, dup = 0;
+  const count = el("div", { class: "recv-count" }, "Esperando al teléfono…");
+  const un = await listen("receive-file", (e) => {
+    if (e.payload.duplicate) dup++; else n++;
+    count.textContent = `Recibidas: ${n}${dup ? ` · ya estaban: ${dup}` : ""} · última: ${e.payload.name}`;
+  });
+  const box = el("div", {},
+    el("p", {}, "En el teléfono abre App Fotos → «Enviar al ordenador», elige ", el("strong", {}, info.name), " y escribe este código:"),
+    el("div", { class: "code-box" }, info.code),
+    count,
+    el("p", { class: "hint" }, `Los dos tienen que estar en la misma red (WiFi de casa, hotspot del teléfono o anclaje USB). Si el teléfono no encuentra el ordenador, escribe esta dirección: ${info.ips.join(" o ") || "(sin red)"}. Si Windows pregunta por el Firewall, pulsa «Permitir».`),
+    el("p", { class: "hint" }, `Se guardan en: ${dest}, ordenadas por año y mes. Nada se borra del teléfono.`));
+  const p = confirmDialog("Recibir fotos del teléfono", [], "Terminar", box, false);
+  $("c-cancel").hidden = true;
+  await p;
+  $("c-cancel").hidden = false;
+  un();
+  await invoke("receive_stop");
+  if (n) {
+    toast(`${n} fotos recibidas. Añadiéndolas al catálogo…`, 5000);
+    await safe(async () => { await invoke("add_folder", { path: dest }); setScanning(true); });
+  }
+}
+
+async function sendFlow(photoIds = []) {
+  toast("Buscando ordenadores en la red…", 3500);
+  const found = await invoke("find_computers").catch(() => []);
+  const items = found.map((c) => ({ icon: "M20 18c1.1 0 2-.9 2-2V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z", label: c.name, sub: c.addr, value: c.addr }));
+  items.push({ icon: ICON.folder, label: "Escribir la dirección", sub: "Si no aparece tu ordenador", value: "__manual" });
+  let addr = await choose(found.length ? "¿A qué ordenador?" : "No se ha encontrado ningún ordenador", items,
+    "En el ordenador abre App Fotos → «Recibir del teléfono». Los dos tienen que estar en la misma red (WiFi, hotspot o anclaje USB).");
+  if (!addr) return;
+  if (addr === "__manual") {
+    addr = await promptDialog("Dirección del ordenador", "", "Es la que aparece en el ordenador, por ejemplo 192.168.1.20");
+    if (!addr) return;
+    addr = addr.trim();
+  }
+  const code = await askPin("Código del ordenador", "Escribe las 6 cifras que aparecen en la pantalla del ordenador.");
+  if (!code) return;
+  const name = await invoke("computer_hello", { addr, code }).catch((e) => { toast(String(e), 7000); return null; });
+  if (!name) return;
+  const plan = await invoke("send_plan", { photoIds });
+  if (!plan.to_send) return toast(plan.already ? "Todas esas fotos ya están en el ordenador." : "No hay fotos que enviar.", 6000);
+  const ok = await confirmDialog(`¿Enviar a ${name}?`, [
+    [`Se enviarán ${plan.to_send} foto${plan.to_send > 1 ? "s" : ""} y vídeo${plan.to_send > 1 ? "s" : ""} (${fmtSize(plan.bytes)})${photoIds.length ? "" : " que aún no están en el ordenador"}.`],
+    plan.already ? [`${plan.already} ya se enviaron antes y no se repiten.`] : null,
+    ["Es una copia: nada se borra del teléfono. Después podrás liberar espacio desde «Revisar → Espacio»."],
+  ], "Enviar", null, false);
+  if (!ok) return;
+  await safe(async () => {
+    await invoke("send_start", { addr, code, photoIds });
+    $("scanbar").hidden = false;
+    $("scan-title").textContent = "Enviando…";
+    $("scan-detail").textContent = "Mantén la app abierta y el teléfono cerca del WiFi.";
+    $("scan-fill").style.width = "0";
+    $("btn-cancel").disabled = false;
+    $("btn-add").disabled = true;
+    clearSelection();
+  });
+}
+listen("send-progress", (e) => {
+  const p = e.payload;
+  $("scan-title").textContent = p.total ? `Enviando ${Math.min(p.done + 1, p.total)} de ${p.total}` : "Enviando…";
+  $("scan-detail").textContent = p.current || "";
+  $("scan-fill").style.width = p.total ? `${(100 * p.done) / p.total}%` : "0";
+});
+listen("send-done", (e) => {
+  const d = e.payload;
+  setScanning(false);
+  if (d.error) return toast(`Se enviaron ${d.sent}. Se paró: ${d.error}`, 9000);
+  toast(`${d.cancelled ? "Envío cancelado" : "Envío terminado"}: ${d.sent} enviadas${d.already ? `, ${d.already} ya estaban` : ""}. Ya están a salvo en el ordenador.`, 8000);
+});
+
 // ---------- carpeta privada (con PIN) ----------
 function pinInput() {
   const i = el("input", { class: "input pin", type: "password", inputmode: "numeric", autocomplete: "off", maxlength: "12" });
@@ -1417,6 +1503,8 @@ $("sel-clear").addEventListener("click", clearSelection);
 $("sel-rotate").addEventListener("click", () => safe(() => rotate([...S.selected])));
 $("sel-fav").addEventListener("click", () => safe(selectionFavorite));
 $("nav-backup").addEventListener("click", () => safe(backupFlow));
+$("nav-send").addEventListener("click", () => safe(() => sendFlow([])));
+$("nav-receive").addEventListener("click", () => safe(receiveFlow));
 $("sel-private").addEventListener("click", () => safe(selectionPrivate));
 $("sel-share").addEventListener("click", () => safe(() => share([...S.selected])));
 $("sel-move").addEventListener("click", () => safe(() => moveFlow([...S.selected])));

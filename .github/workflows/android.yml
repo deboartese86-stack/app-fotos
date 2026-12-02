@@ -31,6 +31,8 @@ jobs:
         run: npm install
       - name: Crear el proyecto Android
         run: npm run tauri -- android init --ci
+      - name: Icono de la app
+        run: npm run tauri -- icon src-tauri/icons/android-fuente.png
       - name: Permisos, compartir y puente
         run: python3 android/patch.py
       - name: Compilar

@@ -52,7 +52,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
   border-bottom: 1px solid var(--border);
 }
 .brand { display: flex; align-items: center; gap: 10px; font-size: 19px; width: 192px; }
-.brand svg { width: 30px; height: 30px; }
+.brand-logo { width: 32px; height: 32px; object-fit: contain; }
+.welcome-logo { width: 180px; height: 180px; border-radius: 40px; margin-bottom: 8px; }
 .search {
   flex: 1; max-width: 720px;
   display: flex; align-items: center; gap: 10px;

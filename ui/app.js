@@ -343,7 +343,7 @@ function renderView() {
 
   if (!S.photos.length && S.view.kind === "fotos") {
     return v.append(el("div", { class: "empty" },
-      bigIcon(ICON.photo),
+      el("img", { src: "img/logo-texto.png", alt: "App Fotos", class: "welcome-logo" }),
       el("h2", {}, "Tus fotos, sin moverlas de su sitio"),
       el("p", {}, isMobile()
         ? "Elige qué quieres ver: todo el teléfono, la tarjeta SD o carpetas como Cámara o WhatsApp. Las fotos no se mueven ni se copian para verlas."

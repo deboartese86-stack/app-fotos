@@ -983,6 +983,59 @@ function grabFrame(src) {
   });
 }
 
+// ---------- copia de seguridad (copia, nunca mueve) ----------
+async function backupFlow() {
+  await loadOverview();
+  const items = S.volumes.filter((v) => v.connected && (v.removable || isMobile())).map((v) => ({
+    icon: isMobile() ? (v.removable ? ICON.sd : ICON.phone) : ICON.usb, label: v.label, sub: v.mount_root, value: v.mount_root,
+  }));
+  if (!isMobile()) items.push({ icon: ICON.folder, label: "Otra carpeta…", sub: "Elegir en el ordenador", value: "__pick" });
+  let dest = await choose("¿Dónde guardo la copia?",
+    items, "Se copia cada foto una sola vez en la carpeta «AppFotos Copia», ordenada por año y mes. Las próximas veces solo se copia lo nuevo. Tus fotos originales no se mueven.");
+  if (!dest) return;
+  if (dest === "__pick") {
+    dest = await invoke("plugin:dialog|open", { options: { directory: true, multiple: false, title: "Elige dónde guardar la copia" } }).catch(() => null);
+    if (!dest) return;
+  }
+  const plan = await invoke("backup_plan", { dest }).catch((e) => { toast(String(e)); return null; });
+  if (!plan) return;
+  if (!plan.to_copy) {
+    return toast(plan.already ? `La copia está al día (${plan.already} fotos ya copiadas).` : "No hay fotos que copiar.", 6000);
+  }
+  const paras = [
+    [`Se copiarán ${plan.to_copy} foto${plan.to_copy > 1 ? "s" : ""} y vídeo${plan.to_copy > 1 ? "s" : ""} nuevos (${fmtSize(plan.bytes)}) a:`],
+    [plan.dest, "hint"],
+    plan.already ? [`${plan.already} ya estaban copiadas y no se repiten.`] : null,
+    plan.offline ? [`${plan.offline} están en una unidad desconectada; se copiarán la próxima vez.`] : null,
+    plan.dest_free != null ? [`Espacio libre: ${fmtSize(plan.dest_free)}.`, plan.fits ? "hint" : "warn-text"] : null,
+    plan.fits ? null : ["No hay espacio suficiente en el destino.", "warn-text"],
+  ];
+  if (!plan.fits) return confirmDialog("No cabe", paras, "Entendido", null, false);
+  if (!(await confirmDialog("¿Hacer la copia de seguridad?", paras, "Copiar", null, false))) return;
+  await safe(async () => {
+    await invoke("backup_start", { dest });
+    $("scanbar").hidden = false;
+    $("scan-title").textContent = "Copiando…";
+    $("scan-detail").textContent = "No desconectes la unidad.";
+    $("scan-fill").style.width = "0";
+    $("btn-cancel").disabled = false;
+    $("btn-add").disabled = true;
+  });
+}
+listen("backup-progress", (e) => {
+  const p = e.payload;
+  $("scan-title").textContent = p.total ? `Copiando ${Math.min(p.done + 1, p.total)} de ${p.total}` : "Copiando…";
+  $("scan-detail").textContent = p.current || "";
+  $("scan-fill").style.width = p.total ? `${(100 * p.done) / p.total}%` : "0";
+});
+listen("backup-done", async (e) => {
+  const { report, error } = e.payload;
+  setScanning(false);
+  if (error) return toast(`No se pudo terminar la copia: ${error}`, 8000);
+  const extra = report.failed.length ? ` ${report.failed.length} no se pudieron copiar.` : "";
+  toast(`${report.cancelled ? "Copia cancelada" : "Copia terminada"}: ${report.copied} copiadas.${extra}`, 8000);
+});
+
 // ---------- carpeta privada (con PIN) ----------
 function pinInput() {
   const i = el("input", { class: "input pin", type: "password", inputmode: "numeric", autocomplete: "off", maxlength: "12" });
@@ -1363,6 +1416,7 @@ $("v-media").addEventListener("click", () => { if (slideTimer) closeViewer(); })
 $("sel-clear").addEventListener("click", clearSelection);
 $("sel-rotate").addEventListener("click", () => safe(() => rotate([...S.selected])));
 $("sel-fav").addEventListener("click", () => safe(selectionFavorite));
+$("nav-backup").addEventListener("click", () => safe(backupFlow));
 $("sel-private").addEventListener("click", () => safe(selectionPrivate));
 $("sel-share").addEventListener("click", () => safe(() => share([...S.selected])));
 $("sel-move").addEventListener("click", () => safe(() => moveFlow([...S.selected])));

@@ -7,6 +7,7 @@
 //! Única excepción: el módulo [`delete`], que envía a la Papelera las fotos que
 //! el usuario elige eliminar, siempre tras confirmarlo en la app.
 
+pub mod backup;
 pub mod catalog;
 pub mod delete;
 pub mod error;

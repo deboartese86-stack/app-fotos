@@ -580,6 +580,45 @@ fn save_video_thumb(state: State<AppState>, photo_id: i64, jpeg: Vec<u8>, width:
     Ok(p)
 }
 
+// ---------- copia de seguridad ----------
+
+#[tauri::command]
+fn backup_plan(state: State<AppState>, dest: String) -> CmdResult<fotos_core::backup::BackupPlan> {
+    fotos_core::backup::plan(&state.catalog.lock().unwrap(), Path::new(&dest)).map_err(err)
+}
+
+#[derive(Clone, Serialize)]
+struct BackupDone {
+    report: Option<fotos_core::backup::BackupReport>,
+    error: Option<String>,
+}
+
+/// Copia (nunca mueve) cada foto una vez a la carpeta elegida; solo lo nuevo.
+#[tauri::command]
+fn backup_start(app: AppHandle, state: State<AppState>, dest: String) -> CmdResult<()> {
+    if state.scanning.swap(true, Ordering::SeqCst) {
+        return Err("Espera a que termine la tarea en curso.".into());
+    }
+    state.cancel.store(false, Ordering::SeqCst);
+    let data_dir = state.data_dir.clone();
+    let scanning = state.scanning.clone();
+    let cancel = state.cancel.clone();
+    std::thread::spawn(move || {
+        let done = match Catalog::open(&paths::catalog_path(&data_dir)) {
+            Ok(cat) => match fotos_core::backup::run(&cat, Path::new(&dest), &cancel, |p| {
+                let _ = app.emit("backup-progress", p);
+            }) {
+                Ok(r) => BackupDone { report: Some(r), error: None },
+                Err(e) => BackupDone { report: None, error: Some(e.to_string()) },
+            },
+            Err(e) => BackupDone { report: None, error: Some(e.to_string()) },
+        };
+        scanning.store(false, Ordering::SeqCst);
+        let _ = app.emit("backup-done", done);
+    });
+    Ok(())
+}
+
 // ---------- carpeta privada ----------
 
 #[derive(Serialize)]
@@ -711,6 +750,8 @@ pub fn run() {
             private_lock,
             private_timeline,
             set_private,
+            backup_plan,
+            backup_start,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar App Fotos");

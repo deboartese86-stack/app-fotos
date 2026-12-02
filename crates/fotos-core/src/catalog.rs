@@ -102,7 +102,9 @@ CREATE TABLE IF NOT EXISTS photos (
     lon           REAL,
     width         INTEGER,
     height        INTEGER,
-    thumb         TEXT
+    thumb         TEXT,
+    sharpness     REAL,
+    review_ok     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS photos_date ON photos (COALESCE(user_taken_at, taken_at));
 
@@ -131,6 +133,7 @@ impl Catalog {
         }
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Self { conn })
     }
 
@@ -305,6 +308,7 @@ impl Catalog {
         meta: &PhotoMeta,
         dims: Option<(u32, u32)>,
         thumb: Option<&str>,
+        sharpness: Option<f64>,
     ) -> Result<(i64, bool)> {
         if let Some(id) = self
             .conn
@@ -313,15 +317,16 @@ impl Catalog {
         {
             if let Some(t) = thumb {
                 self.conn.execute(
-                    "UPDATE photos SET thumb = COALESCE(thumb, ?2) WHERE id = ?1",
-                    params![id, t],
+                    "UPDATE photos SET thumb = COALESCE(thumb, ?2), sharpness = COALESCE(sharpness, ?3)
+                     WHERE id = ?1",
+                    params![id, t, sharpness],
                 )?;
             }
             return Ok((id, true));
         }
         self.conn.execute(
-            "INSERT INTO photos (hash, kind, taken_at, date_source, lat, lon, width, height, thumb)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO photos (hash, kind, taken_at, date_source, lat, lon, width, height, thumb, sharpness)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 hash,
                 kind.as_str(),
@@ -332,6 +337,7 @@ impl Catalog {
                 dims.map(|d| d.0),
                 dims.map(|d| d.1),
                 thumb,
+                sharpness,
             ],
         )?;
         Ok((self.conn.last_insert_rowid(), false))
@@ -459,6 +465,47 @@ impl Catalog {
         Ok(())
     }
 
+    // ---------- revisar (la app nunca borra: solo señala) ----------
+
+    /// Fotos guardadas en más de un sitio (copias idénticas), con sus ubicaciones.
+    pub fn review_duplicates(&self) -> Result<Vec<(PhotoRow, Vec<Location>)>> {
+        let ids: Vec<i64> = {
+            let mut st = self.conn.prepare(
+                "SELECT photo_id FROM files WHERE status = 'ok' AND photo_id IS NOT NULL
+                 GROUP BY photo_id HAVING COUNT(*) > 1",
+            )?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let all = self.timeline(None)?;
+        let mut out = Vec::new();
+        for p in all.into_iter().filter(|p| ids.contains(&p.id)) {
+            let locs = self.locations(p.id)?;
+            out.push((p, locs));
+        }
+        Ok(out)
+    }
+
+    /// Fotos posiblemente borrosas que el usuario no ha marcado como buenas.
+    pub fn review_blurry(&self, threshold: f64) -> Result<Vec<PhotoRow>> {
+        let ids: Vec<i64> = {
+            let mut st = self.conn.prepare(
+                "SELECT id FROM photos WHERE kind = 'image' AND review_ok = 0
+                 AND sharpness IS NOT NULL AND sharpness < ?1",
+            )?;
+            let rows = st.query_map([threshold], |r| r.get(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        Ok(self.timeline(None)?.into_iter().filter(|p| ids.contains(&p.id)).collect())
+    }
+
+    /// «Está bien»: la quita de la lista de borrosas.
+    pub fn mark_review_ok(&self, photo_id: i64, ok: bool) -> Result<()> {
+        self.conn
+            .execute("UPDATE photos SET review_ok = ?2 WHERE id = ?1", params![photo_id, ok])?;
+        Ok(())
+    }
+
     pub fn unreadable(&self) -> Result<Vec<(String, String)>> {
         let mut st = self.conn.prepare(
             "SELECT v.mount_root, f.rel_path, COALESCE(f.error, '') FROM files f
@@ -485,4 +532,20 @@ impl Catalog {
         };
         Ok(self.conn.query_row(sql, [], |r| r.get(0))?)
     }
+}
+
+/// Añade columnas nuevas a catálogos creados con versiones anteriores.
+fn migrate(conn: &Connection) -> Result<()> {
+    let cols: Vec<String> = {
+        let mut st = conn.prepare("PRAGMA table_info(photos)")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+        rows.collect::<std::result::Result<_, _>>()?
+    };
+    if !cols.iter().any(|c| c == "sharpness") {
+        conn.execute_batch("ALTER TABLE photos ADD COLUMN sharpness REAL")?;
+    }
+    if !cols.iter().any(|c| c == "review_ok") {
+        conn.execute_batch("ALTER TABLE photos ADD COLUMN review_ok INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(())
 }

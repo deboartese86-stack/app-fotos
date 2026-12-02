@@ -25,6 +25,7 @@ miniaturas se guardan en `%LOCALAPPDATA%\AppFotos`.
   - Visor con anterior/siguiente (flechas del teclado), ruta original y
     «Abrir ubicación en el Explorador». Corrección de fecha solo en el catálogo.
   - Aviso al conectar un pendrive: abrir su catálogo o añadirlo por primera vez.
+- [x] Sección «Revisar»: duplicadas y borrosas. La app solo las señala; nunca borra.
 - [ ] Paso 3: lugares, álbumes y caras
 - [ ] Paso 4: pruebas e instalador para Windows
 

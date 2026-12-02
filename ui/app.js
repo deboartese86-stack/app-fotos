@@ -85,6 +85,12 @@ async function loadOverview() {
 }
 
 async function loadPhotos() {
+  if (S.view.kind === "revisar") {
+    S.review = await invoke("review");
+    S.reviewTab ??= "duplicadas";
+    S.shown = S.reviewTab === "duplicadas" ? S.review.duplicates.map((g) => g.photo) : S.review.blurry;
+    return renderView();
+  }
   const vid = S.view.kind === "unidad" ? S.view.id : null;
   S.photos = await invoke("timeline", { volumeId: vid });
   applySearch();
@@ -153,6 +159,8 @@ function renderView() {
   if (S.view.kind === "personas") return v.append(soon("Personas", "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z",
     "Aquí podrás activar la agrupación por caras. Se hará en tu ordenador, sin internet, y las fotos no se duplican: es solo otra forma de verlas."));
 
+  if (S.view.kind === "revisar") return renderReview(v);
+
   if (S.view.kind === "unidad") {
     const vol = S.volumes.find((x) => x.id === S.view.id);
     if (vol) {
@@ -201,6 +209,54 @@ function renderView() {
     count.textContent = n > 1 ? `· ${n}` : "";
     grid.append(tile(p, i));
   });
+}
+
+// ---------- revisar: la app solo señala, nunca borra ----------
+function renderReview(v) {
+  const R = S.review || { duplicates: [], blurry: [] };
+  const tab = (id, label, n) => el("button", {
+    class: `btn small${S.reviewTab === id ? " primary" : ""}`,
+    onclick: () => { S.reviewTab = id; loadPhotos(); },
+  }, `${label} (${n})`);
+  v.append(
+    el("div", { class: "section-head" }, el("h1", {}, "Revisar")),
+    el("p", { class: "muted" }, "App Fotos no borra nada. Aquí te señala copias repetidas y fotos borrosas; si quieres eliminar alguna, ábrela en el Explorador y bórrala tú. La próxima vez que busques cambios desaparecerá de esta lista."),
+    el("div", { style: "display:flex;gap:8px;margin:12px 0 4px" },
+      tab("duplicadas", "Duplicadas", R.duplicates.length),
+      tab("borrosas", "Borrosas", R.blurry.length)),
+  );
+  if (S.reviewTab === "duplicadas") {
+    if (!R.duplicates.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "No hay fotos repetidas."));
+    R.duplicates.forEach((g, i) => {
+      v.append(el("div", { class: "review-row" },
+        tile(g.photo, i),
+        el("div", { class: "grow" },
+          el("div", {}, el("strong", {}, `${g.locations.length} copias idénticas`), " · ",
+            el("span", { class: "muted" }, g.photo.date ? cap(fmtDay.format(parseDate(g.photo.date))) : "")),
+          ...g.locations.map((l) => locBox(l)))));
+    });
+  } else {
+    if (!R.blurry.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "No hay fotos borrosas."));
+    v.append(el("p", { class: "hint" }, "Detectadas automáticamente: puede equivocarse con fotos de cielo, niebla o fondos lisos."));
+    const grid = el("div", { class: "grid" });
+    R.blurry.forEach((p, i) => {
+      const t = tile(p, i);
+      const wrap = el("div", { class: "blur-item" }, t,
+        el("button", { class: "btn small ghost", title: "Quitar de esta lista",
+          onclick: () => safe(async () => { await invoke("mark_review_ok", { photoId: p.id }); await loadPhotos(); toast("Quitada de la lista. La foto no se ha tocado."); }) },
+          "Está bien"));
+      grid.append(wrap);
+    });
+    v.append(grid);
+  }
+}
+
+function locBox(l) {
+  return el("div", { class: "loc" },
+    el("div", { class: `state${l.connected ? "" : " off"}` }, l.connected ? l.volume_label : `${l.volume_label} · Unidad desconectada`),
+    el("div", { class: "path" }, l.full_path),
+    el("button", { class: "btn small", disabled: !l.connected, onclick: () => safe(() => invoke("reveal", { path: l.full_path })) },
+      icon(ICON.folder), "Abrir ubicación en el Explorador"));
 }
 
 function bigIcon(path) {
@@ -293,13 +349,7 @@ async function renderInfo(p) {
   box.replaceChildren();
   const locs = await invoke("locations", { photoId: p.id }).catch(() => []);
   if (locs.length > 1) box.append(el("p", { class: "hint" }, `Esta foto está guardada en ${locs.length} sitios. Se muestra una sola vez.`));
-  for (const l of locs) {
-    box.append(el("div", { class: "loc" },
-      el("div", { class: `state${l.connected ? "" : " off"}` }, l.connected ? l.volume_label : `${l.volume_label} · Unidad desconectada`),
-      el("div", { class: "path" }, l.full_path),
-      el("button", { class: "btn small", disabled: !l.connected, onclick: () => safe(() => invoke("reveal", { path: l.full_path })) },
-        icon(ICON.folder), "Abrir ubicación en el Explorador")));
-  }
+  for (const l of locs) box.append(locBox(l));
 }
 
 async function saveDate(value) {

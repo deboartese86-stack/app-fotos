@@ -343,3 +343,44 @@ fn archivos_ilegibles_se_registran_sin_romper_el_escaneo() {
     let tl = e.catalog.timeline(None).unwrap();
     assert!(tl.iter().find(|p| p.name == "dañada.jpg").unwrap().thumb.is_none());
 }
+
+#[test]
+fn revisar_duplicadas_y_borrosas_sin_borrar_nada() {
+    use fotos_core::thumbs::BLUR_THRESHOLD;
+    let e = env();
+    let dir = e.base.join("C/Fotos");
+    sample_photos(&dir);
+    // Una foto nítida con detalle y la misma, movida/desenfocada.
+    let sharp = image::RgbImage::from_fn(1200, 900, |x, y| {
+        let v = if ((x / 6) + (y / 6)) % 2 == 0 { 230 } else { 25 };
+        image::Rgb([v, v, (x % 255) as u8])
+    });
+    let blurry = image::imageops::blur(&sharp, 9.0);
+    let enc = |img: &image::RgbImage| {
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(img).unwrap();
+        out
+    };
+    write(&dir.join("DCIM/nitida.jpg"), &enc(&sharp));
+    write(&dir.join("DCIM/borrosa.jpg"), &enc(&blurry));
+    let vols = FakeVolumes::new();
+    vols.connect("NTFS-1", "Windows", &e.base.join("C"), false);
+    let before = fingerprint(&dir);
+    scan(&e.catalog, &vols, &dir, &e.opts, &no_cancel(), |_| {}).unwrap();
+
+    let dups = e.catalog.review_duplicates().unwrap();
+    assert_eq!(dups.len(), 1);
+    assert_eq!(dups[0].1.len(), 2);
+
+    let blur = e.catalog.review_blurry(BLUR_THRESHOLD).unwrap();
+    let names: Vec<_> = blur.iter().map(|p| p.name.as_str()).collect();
+    assert!(names.contains(&"borrosa.jpg"), "{names:?}");
+    assert!(!names.contains(&"nitida.jpg"), "{names:?}");
+
+    // «Está bien»: sale de la lista.
+    let b = blur.iter().find(|p| p.name == "borrosa.jpg").unwrap();
+    e.catalog.mark_review_ok(b.id, true).unwrap();
+    assert!(e.catalog.review_blurry(BLUR_THRESHOLD).unwrap().iter().all(|p| p.id != b.id));
+
+    assert_eq!(before, fingerprint(&dir), "revisar no debe tocar los originales");
+}

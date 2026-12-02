@@ -173,15 +173,21 @@ fn process_file(
             let thumb_file = thumbs::thumb_path(&opts.thumbs_dir, &hash);
             let mut dims = None;
             let mut thumb = None;
+            let mut sharp = None;
             if kind == MediaKind::Image {
                 if let Some(b) = &bytes {
-                    if let Ok(d) = thumbs::make_thumb(b, meta.orientation, &thumb_file) {
-                        dims = Some(d);
+                    if let Ok(t) = thumbs::make_thumb(b, meta.orientation, &thumb_file) {
+                        dims = Some((t.width, t.height));
+                        // Imágenes pequeñas (stickers, iconos): no se juzga la nitidez.
+                        if t.width.min(t.height) >= 300 {
+                            sharp = Some(t.sharpness);
+                        }
                         thumb = Some(thumb_file.to_string_lossy().into_owned());
                     }
                 }
             }
-            let (photo_id, dup) = catalog.upsert_photo(&hash, kind, &meta, dims, thumb.as_deref())?;
+            let (photo_id, dup) =
+                catalog.upsert_photo(&hash, kind, &meta, dims, thumb.as_deref(), sharp)?;
             if dup && existing.as_ref().and_then(|f| f.photo_id) != Some(photo_id) {
                 report.duplicates += 1;
             } else if existing.is_some() {

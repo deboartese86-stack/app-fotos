@@ -67,6 +67,40 @@ fn set_date(state: State<AppState>, photo_id: i64, date: Option<String>) -> CmdR
 }
 
 #[derive(Serialize)]
+struct DuplicateGroup {
+    photo: PhotoRow,
+    locations: Vec<Location>,
+}
+
+#[derive(Serialize)]
+struct Review {
+    duplicates: Vec<DuplicateGroup>,
+    blurry: Vec<PhotoRow>,
+}
+
+/// Fotos para revisar. La app nunca las borra: solo las señala.
+#[tauri::command]
+fn review(state: State<AppState>) -> CmdResult<Review> {
+    let cat = state.catalog.lock().unwrap();
+    Ok(Review {
+        duplicates: cat
+            .review_duplicates()
+            .map_err(err)?
+            .into_iter()
+            .map(|(photo, locations)| DuplicateGroup { photo, locations })
+            .collect(),
+        blurry: cat
+            .review_blurry(fotos_core::thumbs::BLUR_THRESHOLD)
+            .map_err(err)?,
+    })
+}
+
+#[tauri::command]
+fn mark_review_ok(state: State<AppState>, photo_id: i64) -> CmdResult<()> {
+    state.catalog.lock().unwrap().mark_review_ok(photo_id, true).map_err(err)
+}
+
+#[derive(Serialize)]
 struct DriveCheck {
     /// Unidades ya conocidas que se acaban de conectar.
     reconnected: Vec<VolumeRow>,
@@ -229,6 +263,8 @@ fn main() {
             cancel_scan,
             reveal,
             original_path,
+            review,
+            mark_review_ok,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar App Fotos");

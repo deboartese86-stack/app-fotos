@@ -126,6 +126,16 @@ async function loadPhotos() {
     return renderView();
   }
   const k = S.view.kind;
+  if (k === "albumes" || k === "mialbum") {
+    S.myAlbums = await invoke("my_albums");
+    const all = await invoke("timeline", { volumeId: null });
+    S.byId = new Map(all.map((p) => [p.id, p]));
+    if (k === "albumes") { S.photos = []; S.shown = []; return renderView(); }
+    const a = S.myAlbums.find(([id]) => id === S.view.id);
+    S.photos = a ? a[2].map((id) => S.byId.get(id)).filter(Boolean)
+      .sort((x, y) => (y.date || "").localeCompare(x.date || "")) : [];
+    return applySearch();
+  }
   if (k === "privada") {
     S.priv = await invoke("private_status");
     S.photos = S.priv.open ? await invoke("private_timeline") : [];
@@ -236,6 +246,17 @@ function renderView() {
 
   if (S.view.kind === "revisar") return renderReview(v);
   if (S.view.kind === "papelera") return renderTrash(v);
+  if (S.view.kind === "albumes") return renderMyAlbums(v);
+  if (S.view.kind === "mialbum") {
+    const a = (S.myAlbums || []).find(([id]) => id === S.view.id);
+    if (!a) return go({ kind: "albumes" });
+    v.append(el("div", { class: "section-head" },
+      el("button", { class: "btn ghost", onclick: () => go({ kind: "albumes" }) }, "← Álbumes"),
+      el("h1", {}, a[1]),
+      el("button", { class: "btn small", onclick: () => renameMyAlbum(a) }, "Cambiar nombre"),
+      el("button", { class: "btn small ghost", onclick: () => deleteMyAlbum(a) }, "Borrar álbum")));
+    if (!S.photos.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "Este álbum está vacío. Selecciona fotos en cualquier vista y pulsa «Añadir a álbum»."));
+  }
   if (S.view.kind === "privada") {
     const st = S.priv || {};
     if (!st.open) {
@@ -687,6 +708,7 @@ function updateSelection() {
   const n = S.selected.size;
   $("selbar").hidden = n === 0;
   $("sel-count").textContent = n === 1 ? "1 seleccionada" : `${n} seleccionadas`;
+  $("sel-album").querySelector(".lbl").textContent = S.view.kind === "mialbum" ? "Quitar del álbum" : "Añadir a álbum";
   $("sel-private").querySelector(".lbl").textContent = S.view.kind === "privada" ? "Sacar de privada" : "Privada";
   $("view").classList.toggle("selecting", n > 0);
   document.querySelectorAll(".tile[data-id]").forEach((t) =>
@@ -1122,6 +1144,64 @@ listen("send-done", (e) => {
   toast(`${d.cancelled ? "Envío cancelado" : "Envío terminado"}: ${d.sent} enviadas${d.already ? `, ${d.already} ya estaban` : ""}. Ya están a salvo en el ordenador.`, 8000);
 });
 
+// ---------- álbumes propios (solo referencias: las fotos no se copian) ----------
+function renderMyAlbums(v) {
+  const A = S.myAlbums || [];
+  v.append(el("div", { class: "section-head" }, el("h1", {}, "Álbumes"),
+    el("button", { class: "btn primary", onclick: () => newMyAlbum([]) }, "Nuevo álbum")),
+    el("p", { class: "muted" }, "Tus álbumes, con fotos de cualquier carpeta o unidad. Una foto puede estar en varios álbumes sin ocupar más espacio."));
+  if (!A.length) return v.append(el("div", { class: "empty" }, el("h2", {}, "Aún no tienes álbumes"),
+    el("p", {}, "Selecciona fotos y pulsa «Añadir a álbum», o crea uno aquí.")));
+  v.append(el("div", { class: "cards" }, A.map(([id, name, ids]) => {
+    const cover = ids.map((x) => S.byId.get(x)).find((p) => p && p.thumb);
+    const n = ids.filter((x) => S.byId.has(x)).length;
+    return el("button", { class: "card", onclick: () => go({ kind: "mialbum", id }) },
+      el("div", { class: "cover" }, cover ? el("img", { src: fileSrc(cover.thumb), loading: "lazy", alt: "", class: cover.rotation ? `rot${cover.rotation}` : false }) : null),
+      el("div", { class: "card-title" }, name),
+      el("div", { class: "card-sub" }, `${n} foto${n === 1 ? "" : "s"}`));
+  })));
+}
+async function newMyAlbum(photoIds) {
+  const name = await promptDialog("Nuevo álbum", "", "Ponle un nombre, por ejemplo «Cumpleaños de mamá».");
+  if (!name || !name.trim()) return null;
+  const id = await invoke("my_album_create", { name, photoIds });
+  if (!photoIds.length) await go({ kind: "mialbum", id });
+  return id;
+}
+async function renameMyAlbum(a) {
+  const name = await promptDialog("Cambiar nombre", a[1], "");
+  if (!name || !name.trim()) return;
+  await invoke("my_album_edit", { id: a[0], name, add: [], remove: [], delete: false });
+  await loadPhotos();
+}
+async function deleteMyAlbum(a) {
+  if (!(await confirmDialog(`¿Borrar el álbum «${a[1]}»?`, [["Solo se borra el álbum. Las fotos no se tocan y siguen en su sitio."]], "Borrar álbum", null, false))) return;
+  await invoke("my_album_edit", { id: a[0], name: null, add: [], remove: [], delete: true });
+  await go({ kind: "albumes" });
+}
+async function selectionAlbum() {
+  const ids = [...S.selected];
+  if (S.view.kind === "mialbum") {
+    await invoke("my_album_edit", { id: S.view.id, name: null, add: [], remove: ids, delete: false });
+    clearSelection();
+    await loadPhotos();
+    return toast("Quitadas del álbum. Las fotos no se han borrado.");
+  }
+  const albums = await invoke("my_albums");
+  const pick = await choose("¿A qué álbum?", [
+    { icon: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z", label: "Nuevo álbum…", value: "__new" },
+    ...albums.map(([id, name, list]) => ({ label: name, sub: `${list.length} fotos`, value: id })),
+  ]);
+  if (pick == null) return;
+  if (pick === "__new") {
+    if (await newMyAlbum(ids) == null) return;
+  } else {
+    await invoke("my_album_edit", { id: pick, name: null, add: ids, remove: [], delete: false });
+  }
+  clearSelection();
+  toast(ids.length === 1 ? "Añadida al álbum." : `${ids.length} fotos añadidas al álbum.`);
+}
+
 // ---------- carpeta privada (con PIN) ----------
 function pinInput() {
   const i = el("input", { class: "input pin", type: "password", inputmode: "numeric", autocomplete: "off", maxlength: "12" });
@@ -1506,6 +1586,7 @@ $("nav-backup").addEventListener("click", () => safe(backupFlow));
 $("nav-send").addEventListener("click", () => safe(() => sendFlow([])));
 $("nav-receive").addEventListener("click", () => safe(receiveFlow));
 $("sel-private").addEventListener("click", () => safe(selectionPrivate));
+$("sel-album").addEventListener("click", () => safe(selectionAlbum));
 $("sel-share").addEventListener("click", () => safe(() => share([...S.selected])));
 $("sel-move").addEventListener("click", () => safe(() => moveFlow([...S.selected])));
 $("v-fav").addEventListener("click", () => safe(viewerFavorite));

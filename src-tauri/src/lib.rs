@@ -777,6 +777,41 @@ fn sent_photo_ids(state: State<AppState>) -> CmdResult<Vec<i64>> {
     Ok(cat.timeline(None).map_err(err)?.into_iter().filter(|p| sent.contains(&p.hash)).map(|p| p.id).collect())
 }
 
+// ---------- álbumes propios ----------
+
+#[tauri::command]
+fn my_albums(state: State<AppState>) -> CmdResult<Vec<(i64, String, Vec<i64>)>> {
+    state.catalog.lock().unwrap().my_albums().map_err(err)
+}
+
+#[tauri::command]
+fn my_album_create(state: State<AppState>, name: String, photo_ids: Vec<i64>) -> CmdResult<i64> {
+    let cat = state.catalog.lock().unwrap();
+    let id = cat.my_album_create(&name).map_err(err)?;
+    cat.my_album_add(id, &photo_ids).map_err(err)?;
+    Ok(id)
+}
+
+#[tauri::command]
+fn my_album_edit(
+    state: State<AppState>,
+    id: i64,
+    name: Option<String>,
+    add: Vec<i64>,
+    remove: Vec<i64>,
+    delete: bool,
+) -> CmdResult<()> {
+    let cat = state.catalog.lock().unwrap();
+    if delete {
+        return cat.my_album_delete(id).map_err(err);
+    }
+    if let Some(n) = name {
+        cat.my_album_rename(id, &n).map_err(err)?;
+    }
+    cat.my_album_add(id, &add).map_err(err)?;
+    cat.my_album_remove(id, &remove).map_err(err)
+}
+
 // ---------- carpeta privada ----------
 
 #[derive(Serialize)]
@@ -918,6 +953,9 @@ pub fn run() {
             send_plan,
             send_start,
             sent_photo_ids,
+            my_albums,
+            my_album_create,
+            my_album_edit,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar App Fotos");

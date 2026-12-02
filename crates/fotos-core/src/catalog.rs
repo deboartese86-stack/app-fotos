@@ -217,6 +217,19 @@ CREATE TABLE IF NOT EXISTS album_rejected (
     PRIMARY KEY (album_id, photo_id)
 );
 
+CREATE TABLE IF NOT EXISTS my_albums (
+    id      INTEGER PRIMARY KEY,
+    name    TEXT NOT NULL,
+    created TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS my_album_photos (
+    album_id INTEGER NOT NULL REFERENCES my_albums(id) ON DELETE CASCADE,
+    photo_id INTEGER NOT NULL REFERENCES photos(id),
+    added    TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (album_id, photo_id)
+);
+
 CREATE TABLE IF NOT EXISTS sent_pc (
     hash    TEXT PRIMARY KEY,          -- fotos ya guardadas en el ordenador
     at      TEXT NOT NULL DEFAULT (datetime('now'))
@@ -1075,6 +1088,52 @@ impl Catalog {
             None => self.conn.execute("DELETE FROM meta WHERE k = ?1", [k])?,
         };
         Ok(())
+    }
+
+    // ---------- álbumes propios (solo referencias; nunca copias) ----------
+
+    pub fn my_album_create(&self, name: &str) -> Result<i64> {
+        self.conn.execute("INSERT INTO my_albums (name) VALUES (?1)", [name.trim()])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn my_album_rename(&self, id: i64, name: &str) -> Result<()> {
+        self.conn.execute("UPDATE my_albums SET name = ?2 WHERE id = ?1", params![id, name.trim()])?;
+        Ok(())
+    }
+
+    /// Borra el álbum. Las fotos no se tocan.
+    pub fn my_album_delete(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM my_album_photos WHERE album_id = ?1", [id])?;
+        self.conn.execute("DELETE FROM my_albums WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn my_album_add(&self, id: i64, photo_ids: &[i64]) -> Result<()> {
+        for p in photo_ids {
+            self.conn.execute("INSERT OR IGNORE INTO my_album_photos (album_id, photo_id) VALUES (?1, ?2)", params![id, p])?;
+        }
+        Ok(())
+    }
+
+    pub fn my_album_remove(&self, id: i64, photo_ids: &[i64]) -> Result<()> {
+        for p in photo_ids {
+            self.conn.execute("DELETE FROM my_album_photos WHERE album_id = ?1 AND photo_id = ?2", params![id, p])?;
+        }
+        Ok(())
+    }
+
+    /// (id, nombre, nº de fotos, ids de fotos)
+    pub fn my_albums(&self) -> Result<Vec<(i64, String, Vec<i64>)>> {
+        let mut st = self.conn.prepare("SELECT id, name FROM my_albums ORDER BY created DESC, id DESC")?;
+        let albums: Vec<(i64, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+        let mut st = self.conn.prepare("SELECT photo_id FROM my_album_photos WHERE album_id = ?1 ORDER BY added")?;
+        let mut out = Vec::new();
+        for (id, name) in albums {
+            let ids: Vec<i64> = st.query_map([id], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+            out.push((id, name, ids));
+        }
+        Ok(out)
     }
 
     // ---------- enviadas al ordenador ----------

@@ -106,6 +106,7 @@
       <div class="v-title" id="v-title"></div>
       <button id="v-fav" class="icon-btn" title="Favorita (F)" aria-label="Favorita"><svg viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg></button>
       <button id="v-share" class="icon-btn mobile-only" title="Compartir" aria-label="Compartir"><svg viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11A2.99 2.99 0 0 0 21 5a3 3 0 1 0-5.91.7L8.04 9.81A2.99 2.99 0 0 0 3 12a3 3 0 0 0 5.04 2.19l7.12 4.16c-.05.21-.08.43-.08.65A2.92 2.92 0 1 0 18 16.08z"/></svg></button>
+      <button id="v-edit" class="icon-btn" title="Recortar y mejorar (E)" aria-label="Editar"><svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg></button>
       <button id="v-rotate" class="icon-btn" title="Girar (R)" aria-label="Girar"><svg viewBox="0 0 24 24"><path d="M15.55 5.55 11 1v3.07A8 8 0 0 0 4 12a8 8 0 0 0 7 7.93v-2.02A6 6 0 0 1 6 12a6 6 0 0 1 5-5.91V10l4.55-4.45zM19.93 11a7.9 7.9 0 0 0-1.62-3.89l-1.42 1.42c.54.75.88 1.6 1.02 2.47h2.02zM13 17.9v2.02a7.9 7.9 0 0 0 3.9-1.61l-1.44-1.44c-.75.54-1.59.89-2.46 1.03zm3.89-2.42 1.42 1.41A7.9 7.9 0 0 0 19.93 13h-2.02a5.9 5.9 0 0 1-1.02 2.48z"/></svg></button>
       <button id="v-delete" class="icon-btn" title="Eliminar (Supr)" aria-label="Eliminar"><svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button>
       <button id="v-info-toggle" class="icon-btn" title="Información (I)" aria-label="Información"><svg viewBox="0 0 24 24"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16z"/></svg></button>
@@ -136,6 +137,36 @@
         <div id="v-locations"></div>
       </div>
     </aside>
+  </div>
+
+  <div id="editor" class="editor" hidden role="dialog" aria-modal="true" aria-label="Editar foto">
+    <div class="viewer-top">
+      <button id="e-cancel" class="btn">Cancelar</button>
+      <div class="v-title">Recortar y mejorar · se guarda como copia</div>
+      <button id="e-save" class="btn primary">Guardar copia</button>
+    </div>
+    <div class="e-stage" id="e-stage">
+      <div class="e-wrap" id="e-wrap">
+        <canvas id="e-canvas"></canvas>
+        <div class="e-crop" id="e-crop"><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>
+      </div>
+    </div>
+    <div class="e-tools">
+      <div class="e-row">
+        <button class="btn small" data-ratio="0">Libre</button>
+        <button class="btn small" data-ratio="1">Cuadrado</button>
+        <button class="btn small" data-ratio="1.3333">4:3</button>
+        <button class="btn small" data-ratio="1.7778">16:9</button>
+        <button class="btn small" id="e-rot">Girar</button>
+        <button class="btn small primary" id="e-auto">Mejorar</button>
+        <button class="btn small ghost" id="e-reset">Deshacer todo</button>
+      </div>
+      <div class="e-row sliders">
+        <label>Brillo <input type="range" id="e-b" min="50" max="160" value="100"></label>
+        <label>Contraste <input type="range" id="e-c" min="50" max="160" value="100"></label>
+        <label>Color <input type="range" id="e-s" min="0" max="200" value="100"></label>
+      </div>
+    </div>
   </div>
 
   <div id="confirm" class="modal-back" hidden>

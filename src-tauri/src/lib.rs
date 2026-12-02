@@ -810,6 +810,52 @@ fn my_album_edit(
     cat.my_album_remove(id, &remove).map_err(err)
 }
 
+// ---------- editar (recortar y mejorar) como copia ----------
+
+/// Bytes de la foto original para el editor (sin tocarla).
+#[tauri::command]
+fn read_original(state: State<AppState>, photo_id: i64) -> CmdResult<tauri::ipc::Response> {
+    let locs = state.catalog.lock().unwrap().locations(photo_id).map_err(err)?;
+    let path = locs
+        .into_iter()
+        .filter(|l| l.connected)
+        .map(|l| PathBuf::from(l.full_path))
+        .find(|p| p.is_file())
+        .ok_or("La foto está en una unidad desconectada.")?;
+    Ok(tauri::ipc::Response::new(std::fs::read(path).map_err(err)?))
+}
+
+/// Guarda la versión editada como «nombre (editada).jpg» junto a la original
+/// y la añade al catálogo. La original no se modifica.
+#[tauri::command]
+fn save_edited_copy(app: AppHandle, state: State<AppState>, request: tauri::ipc::Request<'_>) -> CmdResult<String> {
+    let tauri::ipc::InvokeBody::Raw(jpeg) = request.body() else {
+        return Err("Datos no válidos".into());
+    };
+    if jpeg.len() < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
+        return Err("Datos no válidos".into());
+    }
+    let photo_id: i64 = request
+        .headers()
+        .get("x-photo-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .ok_or("Falta la foto")?;
+    let original = {
+        let locs = state.catalog.lock().unwrap().locations(photo_id).map_err(err)?;
+        locs.into_iter()
+            .filter(|l| l.connected)
+            .map(|l| PathBuf::from(l.full_path))
+            .find(|p| p.is_file())
+            .ok_or("La foto está en una unidad desconectada.")?
+    };
+    let dest = fotos_core::edit::save_copy(&original, jpeg).map_err(err)?;
+    if let Some(dir) = dest.parent() {
+        let _ = start_scan(app, &state, vec![dir.to_path_buf()]);
+    }
+    Ok(dest.to_string_lossy().into_owned())
+}
+
 // ---------- carpeta privada ----------
 
 #[derive(Serialize)]
@@ -975,6 +1021,8 @@ pub fn run() {
             my_albums,
             my_album_create,
             my_album_edit,
+            read_original,
+            save_edited_copy,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar App Fotos");

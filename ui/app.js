@@ -1310,6 +1310,140 @@ async function selectionAlbum() {
   toast(ids.length === 1 ? "Añadida al álbum." : `${ids.length} fotos añadidas al álbum.`);
 }
 
+// ---------- recortar y mejorar (se guarda una copia; la original no se toca) ----------
+const E = { img: null, photo: null, rot: 0, crop: null, ratio: 0, b: 100, c: 100, s: 100 };
+async function openEditor() {
+  const p = S.shown[S.viewerIndex];
+  if (!p) return;
+  if (p.kind === "video") return toast("Los vídeos no se pueden editar.");
+  const buf = await invoke("read_original", { photoId: p.id }).catch((e) => { toast(String(e)); return null; });
+  if (!buf) return;
+  let img;
+  try { img = await createImageBitmap(new Blob([buf]), { imageOrientation: "from-image" }); }
+  catch { return toast("Este formato no se puede editar (por ejemplo HEIC)."); }
+  Object.assign(E, { img, photo: p, rot: p.rotation || 0, crop: { x: 0, y: 0, w: 1, h: 1 }, ratio: 0, b: 100, c: 100, s: 100 });
+  ["b", "c", "s"].forEach((k) => ($(`e-${k}`).value = 100));
+  $("editor").hidden = false;
+  editorDraw();
+}
+function rotatedSize() {
+  const t = E.rot % 180 !== 0;
+  return t ? [E.img.height, E.img.width] : [E.img.width, E.img.height];
+}
+function renderRotated(ctx, scale, sx = 0, sy = 0) {
+  // Dibuja la imagen girada E.rot, escalada, desplazada (-sx, -sy) en píxeles de la imagen girada.
+  const [W, H] = rotatedSize();
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.translate(-sx, -sy);
+  ctx.translate(W / 2, H / 2);
+  ctx.rotate((E.rot * Math.PI) / 180);
+  ctx.drawImage(E.img, -E.img.width / 2, -E.img.height / 2);
+  ctx.restore();
+}
+const editFilter = () => `brightness(${E.b / 100}) contrast(${E.c / 100}) saturate(${E.s / 100})`;
+function editorDraw() {
+  const [W, H] = rotatedSize();
+  const st = $("e-stage").getBoundingClientRect();
+  const k = Math.min((st.width - 32) / W, (st.height - 32) / H, 1);
+  const cv = $("e-canvas");
+  cv.width = Math.round(W * k); cv.height = Math.round(H * k);
+  const ctx = cv.getContext("2d");
+  ctx.filter = editFilter();
+  renderRotated(ctx, k);
+  E.k = k;
+  const c = E.crop, box = $("e-crop");
+  Object.assign(box.style, { left: `${c.x * cv.width}px`, top: `${c.y * cv.height}px`, width: `${c.w * cv.width}px`, height: `${c.h * cv.height}px` });
+  document.querySelectorAll("[data-ratio]").forEach((b) => b.classList.toggle("on", Number(b.dataset.ratio) === E.ratio));
+}
+function setRatio(r) {
+  E.ratio = r;
+  if (r) {
+    const [W, H] = rotatedSize();
+    let w = 1, h = (W / r) / H;
+    if (h > 1) { h = 1; w = (H * r) / W; }
+    E.crop = { x: (1 - w) / 2, y: (1 - h) / 2, w, h };
+  } else E.crop = { x: 0, y: 0, w: 1, h: 1 };
+  editorDraw();
+}
+function autoEnhance() {
+  const cv = $("e-canvas");
+  const tmp = document.createElement("canvas");
+  tmp.width = 160; tmp.height = Math.max(1, Math.round((160 * cv.height) / cv.width));
+  const t = tmp.getContext("2d");
+  renderRotated(t, 160 / rotatedSize()[0]);
+  const d = t.getImageData(0, 0, tmp.width, tmp.height).data;
+  const hist = new Array(256).fill(0);
+  let sum = 0, n = 0;
+  for (let i = 0; i < d.length; i += 4) { const y = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]); hist[y]++; sum += y; n++; }
+  const pct = (q) => { let acc = 0; for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc >= q * n) return i; } return 255; };
+  const lo = pct(0.02), hi = pct(0.98), mean = sum / n;
+  E.c = Math.round(Math.min(140, Math.max(100, (100 * 200) / Math.max(80, hi - lo))));
+  E.b = Math.round(Math.min(135, Math.max(85, (100 * 125) / Math.max(40, mean))));
+  E.s = 112;
+  $("e-b").value = E.b; $("e-c").value = E.c; $("e-s").value = E.s;
+  editorDraw();
+}
+async function saveEdit() {
+  const [W, H] = rotatedSize();
+  const c = E.crop;
+  const out = document.createElement("canvas");
+  out.width = Math.max(1, Math.round(c.w * W)); out.height = Math.max(1, Math.round(c.h * H));
+  const ctx = out.getContext("2d");
+  ctx.filter = editFilter();
+  renderRotated(ctx, 1, c.x * W, c.y * H);
+  const blob = await new Promise((r) => out.toBlob(r, "image/jpeg", 0.92));
+  if (!blob) return toast("No se pudo guardar.");
+  $("e-save").disabled = true;
+  const path = await invoke("save_edited_copy", new Uint8Array(await blob.arrayBuffer()), { headers: { "x-photo-id": String(E.photo.id) } })
+    .catch((e) => { toast(String(e), 7000); return null; });
+  $("e-save").disabled = false;
+  if (!path) return;
+  $("editor").hidden = true;
+  setScanning(true);
+  toast("Copia guardada junto a la original. La original no se ha tocado.", 6000);
+}
+(() => {
+  const box = () => $("e-canvas").getBoundingClientRect();
+  let drag = null;
+  $("e-crop").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    drag = { h: e.target.dataset.h || "move", x: e.clientX, y: e.clientY, c: { ...E.crop } };
+    $("e-crop").setPointerCapture(e.pointerId);
+  });
+  $("e-crop").addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const b = box(), dx = (e.clientX - drag.x) / b.width, dy = (e.clientY - drag.y) / b.height;
+    let { x, y, w, h } = drag.c;
+    const min = 0.05;
+    if (drag.h === "move") { x = Math.min(1 - w, Math.max(0, x + dx)); y = Math.min(1 - h, Math.max(0, y + dy)); }
+    else {
+      if (drag.h.includes("w")) { const nx = Math.min(x + w - min, Math.max(0, x + dx)); w += x - nx; x = nx; }
+      if (drag.h.includes("e")) w = Math.min(1 - x, Math.max(min, w + dx));
+      if (drag.h.includes("n")) { const ny = Math.min(y + h - min, Math.max(0, y + dy)); h += y - ny; y = ny; }
+      if (drag.h.includes("s")) h = Math.min(1 - y, Math.max(min, h + dy));
+      if (E.ratio) {
+        const [W, H] = rotatedSize();
+        const hh = (w * W) / E.ratio / H;
+        if (y + hh <= 1) h = hh; else { h = 1 - y; w = (h * H * E.ratio) / W; }
+      }
+    }
+    E.crop = { x, y, w, h };
+    editorDraw();
+  });
+  const end = () => (drag = null);
+  $("e-crop").addEventListener("pointerup", end);
+  $("e-crop").addEventListener("pointercancel", end);
+  document.querySelectorAll("[data-ratio]").forEach((b) => b.addEventListener("click", () => setRatio(Number(b.dataset.ratio))));
+  $("e-rot").addEventListener("click", () => { E.rot = (E.rot + 90) % 360; setRatio(E.ratio); });
+  $("e-auto").addEventListener("click", autoEnhance);
+  $("e-reset").addEventListener("click", () => { Object.assign(E, { b: 100, c: 100, s: 100, rot: E.photo.rotation || 0 }); ["b", "c", "s"].forEach((k) => ($(`e-${k}`).value = 100)); setRatio(0); });
+  ["b", "c", "s"].forEach((k) => $(`e-${k}`).addEventListener("input", (e) => { E[k] = Number(e.target.value); editorDraw(); }));
+  $("e-cancel").addEventListener("click", () => ($("editor").hidden = true));
+  $("e-save").addEventListener("click", () => safe(saveEdit));
+  window.addEventListener("resize", () => { if (!$("editor").hidden) editorDraw(); });
+})();
+
 // ---------- carpeta privada (con PIN) ----------
 function pinInput() {
   const i = el("input", { class: "input pin", type: "password", inputmode: "numeric", autocomplete: "off", maxlength: "12" });
@@ -1699,6 +1833,7 @@ $("sel-album").addEventListener("click", () => safe(selectionAlbum));
 $("sel-share").addEventListener("click", () => safe(() => share([...S.selected])));
 $("sel-move").addEventListener("click", () => safe(() => moveFlow([...S.selected])));
 $("v-fav").addEventListener("click", () => safe(viewerFavorite));
+$("v-edit").addEventListener("click", () => safe(openEditor));
 $("v-share").addEventListener("click", () => { const p = S.shown[S.viewerIndex]; if (p) safe(() => share([p.id])); });
 $("sel-delete").addEventListener("click", () => deleteSmart([...S.selected]));
 $("v-rotate").addEventListener("click", () => safe(viewerRotate));
@@ -1714,7 +1849,7 @@ $("v-date-save").addEventListener("click", () => {
 $("v-date-reset").addEventListener("click", () => safe(() => saveDate(null)));
 
 document.addEventListener("keydown", (e) => {
-  if (!$("confirm").hidden) return;
+  if (!$("confirm").hidden || !$("editor").hidden) return;
   if ($("viewer").hidden) {
     if (e.key === "/" && document.activeElement !== $("search")) { e.preventDefault(); $("search").focus(); }
     if (e.target.tagName === "INPUT") return;
@@ -1727,6 +1862,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "Delete") viewerDelete();
   else if (e.key.toLowerCase() === "r") safe(viewerRotate);
   else if (e.key.toLowerCase() === "f") safe(viewerFavorite);
+  else if (e.key.toLowerCase() === "e") safe(openEditor);
   else if (e.key === "ArrowLeft") step(-1);
   else if (e.key === "ArrowRight") step(1);
   else if (e.key.toLowerCase() === "i") $("viewer").classList.toggle("with-info");

@@ -10,6 +10,7 @@
 pub mod backup;
 pub mod catalog;
 pub mod delete;
+pub mod edit;
 pub mod error;
 pub mod metadata;
 pub mod moving;

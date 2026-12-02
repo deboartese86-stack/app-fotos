@@ -940,7 +940,7 @@ fn content_status(state: State<AppState>) -> CmdResult<ContentStatus> {
 
 #[tauri::command]
 fn content_search(state: State<AppState>, labels: Vec<u16>) -> CmdResult<Vec<i64>> {
-    let labels: Vec<u16> = labels.into_iter().filter(|l| *l < 1000).take(200).collect();
+    let labels: Vec<u16> = labels.into_iter().filter(|l| *l < 1000).take(1000).collect();
     state.catalog.lock().unwrap().photos_with_labels(&labels, 0.2).map_err(err)
 }
 

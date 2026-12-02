@@ -909,7 +909,7 @@ document.addEventListener("keydown", (e) => {
 
 // ---------- inicio ----------
 (async () => {
-  invoke("plugin:app|version").then((v) => ($("version").textContent = `Versión ${v}`)).catch(() => {});
+  invoke("plugin:app|version").then((v) => { if (v) $("version").textContent = `Versión ${v}`; }).catch(() => {});
   await safe(loadOverview);
   await safe(loadPhotos);
   await checkDrives();

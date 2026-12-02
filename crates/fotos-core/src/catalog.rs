@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+use std::collections::HashMap;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -61,6 +63,43 @@ pub struct PhotoRow {
     pub offline: bool,
     /// Giro elegido por el usuario (0, 90, 180, 270). Solo en el catálogo.
     pub rotation: i64,
+    /// Ciudad o pueblo (solo si la foto tiene GPS).
+    pub place: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AlbumRow {
+    pub id: i64,
+    pub name: String,
+    pub user_named: bool,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub count: i64,
+    pub cover: Option<String>,
+    pub cover_rotation: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AlbumStat {
+    pub id: i64,
+    pub start: String,
+    pub end: String,
+    pub lat_sum: f64,
+    pub lon_sum: f64,
+    pub n: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderRow {
+    pub volume_id: i64,
+    pub volume_label: String,
+    pub connected: bool,
+    /// Ruta de la carpeta relativa a la unidad, con `/`.
+    pub folder: String,
+    /// Ruta completa para mostrar.
+    pub full_path: String,
+    pub count: i64,
+    pub cover: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,7 +148,11 @@ CREATE TABLE IF NOT EXISTS photos (
     thumb         TEXT,
     sharpness     REAL,
     review_ok     INTEGER NOT NULL DEFAULT 0,
-    user_rotation INTEGER NOT NULL DEFAULT 0
+    user_rotation INTEGER NOT NULL DEFAULT 0,
+    place         TEXT,
+    place_region  TEXT,
+    place_cc      TEXT,
+    place_checked INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS photos_date ON photos (COALESCE(user_taken_at, taken_at));
 
@@ -126,6 +169,24 @@ CREATE TABLE IF NOT EXISTS files (
     UNIQUE (volume_id, rel_path)
 );
 CREATE INDEX IF NOT EXISTS files_photo ON files (photo_id);
+
+CREATE TABLE IF NOT EXISTS albums (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    user_named  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS album_photos (
+    album_id  INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+    photo_id  INTEGER NOT NULL REFERENCES photos(id),
+    how       TEXT NOT NULL,           -- gps | confirmed
+    PRIMARY KEY (album_id, photo_id)
+);
+CREATE INDEX IF NOT EXISTS album_photos_photo ON album_photos (photo_id);
+CREATE TABLE IF NOT EXISTS album_rejected (
+    album_id  INTEGER NOT NULL,
+    photo_id  INTEGER NOT NULL,
+    PRIMARY KEY (album_id, photo_id)
+);
 
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 INSERT OR IGNORE INTO meta (k, v) VALUES ('scan_gen', '0'), ('schema', '1');
@@ -414,7 +475,7 @@ impl Catalog {
                     (SELECT f.rel_path FROM files f WHERE f.photo_id = p.id AND f.status = 'ok' ORDER BY f.rel_path LIMIT 1),
                     NOT EXISTS (SELECT 1 FROM files f JOIN volumes v ON v.id = f.volume_id
                                 WHERE f.photo_id = p.id AND f.status = 'ok' AND v.connected = 1),
-                    p.user_rotation
+                    p.user_rotation, p.place
              FROM photos p
              WHERE EXISTS (SELECT 1 FROM files f WHERE f.photo_id = p.id AND f.status = 'ok'
                            AND (?1 IS NULL OR f.volume_id = ?1))
@@ -438,6 +499,7 @@ impl Catalog {
                 name: rel.rsplit('/').next().unwrap_or(&rel).to_string(),
                 offline: r.get(11)?,
                 rotation: r.get(12)?,
+                place: r.get(13)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -571,6 +633,283 @@ impl Catalog {
         Ok(())
     }
 
+    // ---------- lugares y álbumes ----------
+
+    pub fn photos_without_place(&self) -> Result<Vec<(i64, f64, f64)>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, lat, lon FROM photos WHERE lat IS NOT NULL AND place_checked = 0",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn set_place(&self, photo_id: i64, p: Option<&crate::places::Place>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE photos SET place = ?2, place_region = ?3, place_cc = ?4, place_checked = 1 WHERE id = ?1",
+            params![photo_id, p.map(|x| &x.name), p.map(|x| &x.region), p.map(|x| &x.cc)],
+        )?;
+        Ok(())
+    }
+
+    pub fn album_gps_stats(&self) -> Result<Vec<AlbumStat>> {
+        let mut st = self.conn.prepare(
+            "SELECT a.album_id, MIN(COALESCE(p.user_taken_at, p.taken_at)), MAX(COALESCE(p.user_taken_at, p.taken_at)),
+                    SUM(p.lat), SUM(p.lon), COUNT(*)
+             FROM album_photos a JOIN photos p ON p.id = a.photo_id
+             WHERE p.lat IS NOT NULL GROUP BY a.album_id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(AlbumStat { id: r.get(0)?, start: r.get(1)?, end: r.get(2)?, lat_sum: r.get(3)?, lon_sum: r.get(4)?, n: r.get(5)? })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    const VISIBLE: &'static str =
+        "EXISTS (SELECT 1 FROM files f WHERE f.photo_id = p.id AND f.status = 'ok')";
+
+    pub fn unassigned_gps_photos(&self) -> Result<Vec<(i64, String, f64, f64)>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT p.id, COALESCE(p.user_taken_at, p.taken_at), p.lat, p.lon FROM photos p
+             WHERE p.lat IS NOT NULL AND COALESCE(p.user_taken_at, p.taken_at) IS NOT NULL AND {}
+               AND NOT EXISTS (SELECT 1 FROM album_photos a WHERE a.photo_id = p.id)
+             ORDER BY 2",
+            Self::VISIBLE
+        ))?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn create_album(&self, name: &str) -> Result<i64> {
+        self.conn.execute("INSERT INTO albums (name) VALUES (?1)", [name])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn add_to_album(&self, album_id: i64, photo_id: i64, how: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO album_photos (album_id, photo_id, how) VALUES (?1, ?2, ?3)",
+            params![album_id, photo_id, how],
+        )?;
+        Ok(())
+    }
+
+    /// Recalcula el nombre automático (si el usuario no lo ha renombrado).
+    pub fn refresh_album_name(&self, album_id: i64) -> Result<()> {
+        let user_named: bool = self
+            .conn
+            .query_row("SELECT user_named FROM albums WHERE id = ?1", [album_id], |r| r.get(0))?;
+        if user_named {
+            return Ok(());
+        }
+        let (start, end): (Option<String>, Option<String>) = self.conn.query_row(
+            "SELECT MIN(COALESCE(p.user_taken_at, p.taken_at)), MAX(COALESCE(p.user_taken_at, p.taken_at))
+             FROM album_photos a JOIN photos p ON p.id = a.photo_id WHERE a.album_id = ?1",
+            [album_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let places: Vec<String> = {
+            let mut st = self.conn.prepare(
+                "SELECT COALESCE(p.place, '') FROM album_photos a JOIN photos p ON p.id = a.photo_id
+                 WHERE a.album_id = ?1",
+            )?;
+            let rows = st.query_map([album_id], |r| r.get(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let name = match (start, end) {
+            (Some(s), Some(e)) => crate::places::auto_name(&places, &s, &e),
+            _ => "Álbum vacío".into(),
+        };
+        self.conn
+            .execute("UPDATE albums SET name = ?2 WHERE id = ?1", params![album_id, name])?;
+        Ok(())
+    }
+
+    pub fn albums(&self) -> Result<Vec<AlbumRow>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT al.id, al.name, al.user_named,
+                    MIN(COALESCE(p.user_taken_at, p.taken_at)), MAX(COALESCE(p.user_taken_at, p.taken_at)),
+                    COUNT(p.id),
+                    (SELECT p2.thumb FROM album_photos a2 JOIN photos p2 ON p2.id = a2.photo_id
+                      WHERE a2.album_id = al.id AND p2.thumb IS NOT NULL ORDER BY p2.lat IS NULL, p2.id LIMIT 1),
+                    (SELECT p2.user_rotation FROM album_photos a2 JOIN photos p2 ON p2.id = a2.photo_id
+                      WHERE a2.album_id = al.id AND p2.thumb IS NOT NULL ORDER BY p2.lat IS NULL, p2.id LIMIT 1)
+             FROM albums al
+             JOIN album_photos a ON a.album_id = al.id
+             JOIN photos p ON p.id = a.photo_id AND {}
+             GROUP BY al.id
+             ORDER BY 4 DESC",
+            Self::VISIBLE
+        ))?;
+        let rows = st.query_map([], |r| {
+            Ok(AlbumRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                user_named: r.get(2)?,
+                start: r.get(3)?,
+                end: r.get(4)?,
+                count: r.get(5)?,
+                cover: r.get(6)?,
+                cover_rotation: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Pares (álbum, foto) de todos los álbumes.
+    pub fn album_members(&self) -> Result<Vec<(i64, i64)>> {
+        let mut st = self.conn.prepare("SELECT album_id, photo_id FROM album_photos")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn rename_album(&self, album_id: i64, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            self.conn.execute("UPDATE albums SET user_named = 0 WHERE id = ?1", [album_id])?;
+            return self.refresh_album_name(album_id);
+        }
+        self.conn.execute(
+            "UPDATE albums SET name = ?2, user_named = 1 WHERE id = ?1",
+            params![album_id, name],
+        )?;
+        Ok(())
+    }
+
+    /// Une `from` dentro de `into`.
+    pub fn merge_albums(&self, into: i64, from: i64) -> Result<()> {
+        if into == from {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO album_photos (album_id, photo_id, how)
+             SELECT ?1, photo_id, how FROM album_photos WHERE album_id = ?2",
+            params![into, from],
+        )?;
+        tx.execute("DELETE FROM album_photos WHERE album_id = ?1", [from])?;
+        tx.execute("DELETE FROM albums WHERE id = ?1", [from])?;
+        tx.commit()?;
+        self.refresh_album_name(into)
+    }
+
+    /// Divide un álbum: la foto indicada y las posteriores pasan a un álbum nuevo.
+    pub fn split_album(&self, album_id: i64, from_photo_id: i64) -> Result<i64> {
+        let date: String = self.conn.query_row(
+            "SELECT COALESCE(user_taken_at, taken_at) FROM photos WHERE id = ?1",
+            [from_photo_id],
+            |r| r.get(0),
+        )?;
+        let new_id = self.create_album("")?;
+        self.conn.execute(
+            "UPDATE album_photos SET album_id = ?3
+             WHERE album_id = ?1 AND photo_id IN (
+                SELECT id FROM photos WHERE COALESCE(user_taken_at, taken_at) >= ?2)",
+            params![album_id, date, new_id],
+        )?;
+        self.refresh_album_name(album_id)?;
+        self.refresh_album_name(new_id)?;
+        Ok(new_id)
+    }
+
+    pub fn dated_photos_with_album(&self) -> Result<Vec<(String, i64, crate::places::SeqInfo)>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT COALESCE(p.user_taken_at, p.taken_at), p.id, p.lat IS NOT NULL,
+                    (SELECT a.album_id FROM album_photos a WHERE a.photo_id = p.id LIMIT 1)
+             FROM photos p WHERE COALESCE(p.user_taken_at, p.taken_at) IS NOT NULL AND {}",
+            Self::VISIBLE
+        ))?;
+        let rows = st.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, crate::places::SeqInfo { has_gps: r.get(2)?, album: r.get(3)? }))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn rejected_suggestions(&self) -> Result<std::collections::HashSet<(i64, i64)>> {
+        let mut st = self.conn.prepare("SELECT album_id, photo_id FROM album_rejected")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Respuesta del usuario a «¿Añadir esta foto sin GPS al álbum?».
+    pub fn answer_suggestion(&self, album_id: i64, photo_id: i64, accept: bool) -> Result<()> {
+        if accept {
+            self.add_to_album(album_id, photo_id, "confirmed")?;
+            self.refresh_album_name(album_id)
+        } else {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO album_rejected (album_id, photo_id) VALUES (?1, ?2)",
+                params![album_id, photo_id],
+            )?;
+            Ok(())
+        }
+    }
+
+    // ---------- carpetas ----------
+
+    pub fn folders(&self) -> Result<Vec<FolderRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT f.volume_id, v.label, v.connected, v.mount_root, f.rel_path, p.id, p.thumb
+             FROM files f JOIN volumes v ON v.id = f.volume_id JOIN photos p ON p.id = f.photo_id
+             WHERE f.status = 'ok'
+             ORDER BY COALESCE(p.user_taken_at, p.taken_at) DESC",
+        )?;
+        let mut map: HashMap<(i64, String), (FolderRow, std::collections::HashSet<i64>)> = HashMap::new();
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, Option<String>>(6)?,
+            ))
+        })?;
+        for row in rows {
+            let (vid, label, connected, root, rel, pid, thumb) = row?;
+            let folder = rel.rsplit_once('/').map(|x| x.0.to_string()).unwrap_or_default();
+            let e = map.entry((vid, folder.clone())).or_insert_with(|| {
+                (
+                    FolderRow {
+                        volume_id: vid,
+                        volume_label: label,
+                        connected,
+                        full_path: crate::paths::from_rel(Path::new(&root), &folder).to_string_lossy().into_owned(),
+                        folder,
+                        count: 0,
+                        cover: None,
+                    },
+                    Default::default(),
+                )
+            });
+            if e.1.insert(pid) {
+                e.0.count += 1;
+            }
+            if e.0.cover.is_none() {
+                e.0.cover = thumb;
+            }
+        }
+        let mut out: Vec<FolderRow> = map.into_values().map(|x| x.0).collect();
+        out.sort_by(|a, b| a.volume_label.cmp(&b.volume_label).then(a.folder.to_lowercase().cmp(&b.folder.to_lowercase())));
+        Ok(out)
+    }
+
+    /// Ids de las fotos que tienen alguna copia directamente en esas carpetas.
+    pub fn photo_ids_in_folders(&self, folders: &[(i64, String)]) -> Result<std::collections::HashSet<i64>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT volume_id, rel_path, photo_id FROM files WHERE status = 'ok' AND photo_id IS NOT NULL")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
+        let mut out = std::collections::HashSet::new();
+        for row in rows {
+            let (vid, rel, pid) = row?;
+            let folder = rel.rsplit_once('/').map(|x| x.0).unwrap_or("");
+            if folders.iter().any(|(v, f)| *v == vid && f == folder) {
+                out.insert(pid);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn unreadable(&self) -> Result<Vec<(String, String)>> {
         let mut st = self.conn.prepare(
             "SELECT v.mount_root, f.rel_path, COALESCE(f.error, '') FROM files f
@@ -608,6 +947,16 @@ fn migrate(conn: &Connection) -> Result<()> {
     };
     if !cols.iter().any(|c| c == "sharpness") {
         conn.execute_batch("ALTER TABLE photos ADD COLUMN sharpness REAL")?;
+    }
+    for (col, ty) in [
+        ("place", "TEXT"),
+        ("place_region", "TEXT"),
+        ("place_cc", "TEXT"),
+        ("place_checked", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !cols.iter().any(|c| c == col) {
+            conn.execute_batch(&format!("ALTER TABLE photos ADD COLUMN {col} {ty}"))?;
+        }
     }
     if !cols.iter().any(|c| c == "user_rotation") {
         conn.execute_batch("ALTER TABLE photos ADD COLUMN user_rotation INTEGER NOT NULL DEFAULT 0")?;

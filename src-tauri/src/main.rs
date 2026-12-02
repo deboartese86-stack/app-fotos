@@ -133,6 +133,65 @@ fn remove_volume(state: State<AppState>, volume_id: i64) -> CmdResult<()> {
     state.catalog.lock().unwrap().remove_volume(volume_id).map_err(err)
 }
 
+// ---------- lugares, álbumes y carpetas (todo solo en el catálogo) ----------
+
+#[derive(Serialize)]
+struct Places {
+    albums: Vec<fotos_core::catalog::AlbumRow>,
+    /// (álbum, foto)
+    members: Vec<(i64, i64)>,
+    /// (álbum, foto) sin GPS que se sugiere añadir; requiere confirmación.
+    suggestions: Vec<(i64, i64)>,
+}
+
+#[tauri::command]
+fn places(state: State<AppState>) -> CmdResult<Places> {
+    let cat = state.catalog.lock().unwrap();
+    Ok(Places {
+        albums: cat.albums().map_err(err)?,
+        members: cat.album_members().map_err(err)?,
+        suggestions: fotos_core::places::suggestions(&cat).map_err(err)?,
+    })
+}
+
+#[tauri::command]
+fn rename_album(state: State<AppState>, album_id: i64, name: String) -> CmdResult<()> {
+    state.catalog.lock().unwrap().rename_album(album_id, &name).map_err(err)
+}
+
+#[tauri::command]
+fn merge_albums(state: State<AppState>, into: i64, from: i64) -> CmdResult<()> {
+    state.catalog.lock().unwrap().merge_albums(into, from).map_err(err)
+}
+
+#[tauri::command]
+fn split_album(state: State<AppState>, album_id: i64, from_photo_id: i64) -> CmdResult<i64> {
+    state.catalog.lock().unwrap().split_album(album_id, from_photo_id).map_err(err)
+}
+
+#[tauri::command]
+fn answer_suggestion(state: State<AppState>, album_id: i64, photo_id: i64, accept: bool) -> CmdResult<()> {
+    state
+        .catalog
+        .lock()
+        .unwrap()
+        .answer_suggestion(album_id, photo_id, accept)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn folders(state: State<AppState>) -> CmdResult<Vec<fotos_core::catalog::FolderRow>> {
+    state.catalog.lock().unwrap().folders().map_err(err)
+}
+
+/// Fotos de varias carpetas a la vez (p. ej. Cámara + WhatsApp).
+#[tauri::command]
+fn timeline_folders(state: State<AppState>, folders: Vec<(i64, String)>) -> CmdResult<Vec<PhotoRow>> {
+    let cat = state.catalog.lock().unwrap();
+    let ids = cat.photo_ids_in_folders(&folders).map_err(err)?;
+    Ok(cat.timeline(None).map_err(err)?.into_iter().filter(|p| ids.contains(&p.id)).collect())
+}
+
 #[derive(Serialize)]
 struct DuplicateGroup {
     photo: PhotoRow,
@@ -336,6 +395,13 @@ fn main() {
             delete_preview,
             delete_items,
             remove_volume,
+            places,
+            rename_album,
+            merge_albums,
+            split_album,
+            answer_suggestion,
+            folders,
+            timeline_folders,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar App Fotos");

@@ -15,6 +15,10 @@ const S = {
   dismissed: new Set(),
   viewerIndex: -1,
   selected: new Set(),  // ids de fotos seleccionadas
+  sortBy: (() => { try { return localStorage.getItem("ordenar") || "fecha"; } catch { return "fecha"; } })(),
+  places: { albums: [], members: [], suggestions: [] },
+  albumOf: new Map(),   // foto -> álbum
+  folderSel: new Set(), // "volId|carpeta" marcadas en la vista Carpetas
 };
 
 const $ = (id) => document.getElementById(id);
@@ -92,8 +96,28 @@ async function loadPhotos() {
     S.shown = S.reviewTab === "duplicadas" ? S.review.duplicates.map((g) => g.photo) : S.review.blurry;
     return renderView();
   }
-  const vid = S.view.kind === "unidad" ? S.view.id : null;
-  S.photos = await invoke("timeline", { volumeId: vid });
+  const k = S.view.kind;
+  if (k === "lugares" || k === "album" || S.sortBy === "lugar") {
+    S.places = await invoke("places");
+    S.albumOf = new Map(S.places.members.map(([a, p]) => [p, a]));
+  }
+  if (k === "lugares" || k === "carpetas" || k === "personas") {
+    if (k === "carpetas") S.folders = await invoke("folders");
+    S.photos = [];
+    S.shown = [];
+    return renderView();
+  }
+  if (k === "album") {
+    const all = await invoke("timeline", { volumeId: null });
+    const ids = new Set(S.places.members.filter(([a]) => a === S.view.id).map(([, p]) => p));
+    const sug = new Set(S.places.suggestions.filter(([a]) => a === S.view.id).map(([, p]) => p));
+    S.photos = all.filter((p) => ids.has(p.id));
+    S.albumSuggestions = all.filter((p) => sug.has(p.id));
+  } else if (k === "carpetas-sel") {
+    S.photos = await invoke("timeline_folders", { folders: S.view.folders });
+  } else {
+    S.photos = await invoke("timeline", { volumeId: k === "unidad" ? S.view.id : null });
+  }
   applySearch();
 }
 
@@ -158,8 +182,9 @@ function renderView() {
   const v = $("view");
   v.replaceChildren();
   v.classList.toggle("selecting", S.selected.size > 0);
-  if (S.view.kind === "lugares") return v.append(soon("Lugares", ICON.pin,
-    "Aquí aparecerán álbumes automáticos como «Belluno · 12–14 agosto 2025», creados con el GPS de tus fotos y una base de lugares sin conexión."));
+  if (S.view.kind === "lugares") return renderAlbums(v);
+  if (S.view.kind === "album") return renderAlbum(v);
+  if (S.view.kind === "carpetas") return renderFolders(v);
   if (S.view.kind === "personas") return v.append(soon("Personas", "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z",
     "Aquí podrás activar la agrupación por caras. Se hará en tu ordenador, sin internet, y las fotos no se duplican: es solo otra forma de verlas."));
 
@@ -176,6 +201,12 @@ function renderView() {
       ));
     }
   }
+  if (S.view.kind === "carpetas-sel") {
+    v.append(el("div", { class: "section-head" },
+      el("button", { class: "btn ghost", onclick: () => go({ kind: "carpetas" }) }, "← Carpetas"),
+      el("h1", {}, S.view.title)));
+  }
+  if (S.photos.length) v.append(sortBar());
 
   if (!S.photos.length && S.view.kind === "fotos") {
     return v.append(el("div", { class: "empty" },
@@ -190,8 +221,21 @@ function renderView() {
       el("p", {}, $("search").value ? "Prueba con otro nombre, un año (2025) o un mes (agosto 2025)." : "Esta unidad todavía no tiene fotos en el catálogo.")));
   }
 
-  // Agrupar por mes y día.
-  let month = null, day = null, grid = null, monthEl = null, count = null, n = 0;
+  if (S.sortBy === "lugar") renderByPlace(v);
+  else renderByDate(v);
+}
+
+function sortBar() {
+  const b = (id, label) => el("button", {
+    class: `seg${S.sortBy === id ? " on" : ""}`,
+    onclick: () => { S.sortBy = id; try { localStorage.setItem("ordenar", id); } catch {} loadPhotos(); },
+  }, label);
+  return el("div", { class: "sortbar" }, el("span", { class: "muted" }, "Ordenar por"), b("fecha", "Fecha"), b("lugar", "Lugar"));
+}
+
+/// Agrupa por mes y día. `onDay(dayKey, photosOfDay)` puede añadir botones al título del día.
+function renderByDate(v, onDay) {
+  let month = null, day = null, grid = null, monthEl = null, count = null, n = 0, h3 = null;
   S.shown.forEach((p, i) => {
     const d = parseDate(p.date);
     const mKey = d ? `${d.getFullYear()}-${d.getMonth()}` : "sin";
@@ -208,12 +252,168 @@ function renderView() {
       n = 0;
       count = el("span", { class: "count" });
       grid = el("div", { class: "grid" });
-      monthEl.append(el("div", { class: "day" }, el("h3", {}, d ? cap(fmtDay.format(d)) : "", count), grid));
+      h3 = el("h3", {}, d ? cap(fmtDay.format(d)) : "", count);
+      if (onDay) onDay(h3, dKey);
+      monthEl.append(el("div", { class: "day" }, h3, grid));
     }
     n++;
     count.textContent = n > 1 ? `· ${n}` : "";
     grid.append(tile(p, i));
   });
+}
+
+// ---------- ordenar por lugar ----------
+function renderByPlace(v) {
+  const order = new Map(S.places.albums.map((a, i) => [a.id, i]));
+  const groups = new Map();
+  for (const p of S.shown) {
+    const a = S.albumOf.get(p.id);
+    const key = a != null && order.has(a) ? a : "sin";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }
+  const keys = [...groups.keys()].sort((x, y) => (x === "sin") - (y === "sin") || order.get(x) - order.get(y));
+  // El visor recorre las fotos en el mismo orden en que se ven.
+  S.shown = keys.flatMap((k) => groups.get(k));
+  let i = 0;
+  for (const k of keys) {
+    const album = S.places.albums.find((a) => a.id === k);
+    const grid = el("div", { class: "grid" });
+    for (const p of groups.get(k)) grid.append(tile(p, i++));
+    v.append(el("section", { class: "month" },
+      el("h2", { class: "place-head" },
+        album ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); go({ kind: "album", id: album.id }); } }, album.name)
+              : "Sin lugar",
+        el("span", { class: "count" }, ` · ${groups.get(k).length}`)),
+      album ? null : el("p", { class: "hint" }, "Fotos sin GPS: no se les inventa un lugar."),
+      grid));
+  }
+}
+
+// ---------- lugares: álbumes virtuales ----------
+function renderAlbums(v) {
+  const A = S.places.albums;
+  v.append(el("div", { class: "section-head" }, el("h1", {}, "Lugares")),
+    el("p", { class: "muted" }, "Álbumes creados con el GPS de tus fotos y una base de lugares sin conexión. Son solo una forma de verlas: las fotos no se mueven ni se copian."));
+  if (!A.length) return v.append(el("div", { class: "empty" }, bigIcon(ICON.pin), el("h2", {}, "Aún no hay lugares"),
+    el("p", {}, "Cuando añadas fotos con ubicación GPS aparecerán aquí agrupadas por viaje.")));
+  const sugCount = new Map();
+  for (const [a] of S.places.suggestions) sugCount.set(a, (sugCount.get(a) || 0) + 1);
+  v.append(el("div", { class: "cards" }, A.map((a) => el("button", { class: "card", onclick: () => go({ kind: "album", id: a.id }) },
+    el("div", { class: "cover" }, a.cover ? el("img", { src: fileSrc(a.cover), loading: "lazy", alt: "", class: a.cover_rotation ? `rot${a.cover_rotation}` : false }) : bigIcon(ICON.pin)),
+    el("div", { class: "card-title" }, a.name),
+    el("div", { class: "card-sub" }, `${a.count} foto${a.count === 1 ? "" : "s"}`,
+      sugCount.get(a.id) ? el("span", { class: "pill" }, `${sugCount.get(a.id)} sugerida${sugCount.get(a.id) > 1 ? "s" : ""}`) : null)))));
+}
+
+function renderAlbum(v) {
+  const a = S.places.albums.find((x) => x.id === S.view.id);
+  if (!a) return v.append(el("p", { class: "muted" }, "Este álbum ya no existe."), el("button", { class: "btn", onclick: () => go({ kind: "lugares" }) }, "Volver a Lugares"));
+  v.append(el("div", { class: "section-head" },
+    el("button", { class: "btn ghost", onclick: () => go({ kind: "lugares" }) }, "← Lugares"),
+    el("h1", {}, a.name),
+    el("button", { class: "btn", onclick: () => renameAlbum(a) }, "Renombrar"),
+    el("button", { class: "btn", onclick: () => mergeAlbum(a) }, "Unir con otro…")));
+  v.append(el("p", { class: "hint" }, "Para dividir el álbum, pulsa «Dividir aquí» junto al día donde empieza la segunda parte."));
+
+  if (S.albumSuggestions?.length) {
+    const box = el("div", { class: "suggest" },
+      el("div", {}, el("strong", {}, S.albumSuggestions.length === 1 ? "¿Esta foto es de este viaje?" : `¿Estas ${S.albumSuggestions.length} fotos son de este viaje?`),
+        el("div", { class: "hint" }, S.albumSuggestions.length === 1
+          ? "No tiene GPS, pero se tomó entre dos fotos de este lugar. Solo se añade si tú lo confirmas."
+          : "No tienen GPS, pero se tomaron entre dos fotos de este lugar. Solo se añaden si tú lo confirmas.")));
+    const grid = el("div", { class: "grid" });
+    for (const p of S.albumSuggestions) {
+      const t = tile(p, -1);
+      grid.append(el("div", { class: "blur-item" }, t, el("div", { style: "display:flex;gap:6px" },
+        el("button", { class: "btn small primary", onclick: () => safe(() => answer(a.id, p.id, true)) }, "Añadir"),
+        el("button", { class: "btn small ghost", onclick: () => safe(() => answer(a.id, p.id, false)) }, "No"))));
+    }
+    box.append(grid);
+    v.append(box);
+  }
+  if (!S.shown.length) return;
+  const days = new Set(S.shown.map((p) => ymd(p.date)));
+  const lastDay = [...days].sort()[0];
+  renderByDate(v, (h3, dKey) => {
+    if (dKey === lastDay) return; // el primer día no se puede dividir
+    h3.append(el("button", { class: "btn small ghost", onclick: () => splitAt(a, dKey) }, "Dividir aquí"));
+  });
+}
+
+async function answer(albumId, photoId, accept) {
+  await invoke("answer_suggestion", { albumId, photoId, accept });
+  await loadPhotos();
+  toast(accept ? "Añadida al álbum. Su ubicación no se inventa: sigue sin GPS." : "De acuerdo, no se volverá a sugerir.");
+}
+
+async function renameAlbum(a) {
+  const name = await promptDialog("Renombrar álbum", a.name, "Déjalo vacío para volver al nombre automático.");
+  if (name === null) return;
+  await safe(async () => { await invoke("rename_album", { albumId: a.id, name }); await loadPhotos(); });
+}
+
+async function mergeAlbum(a) {
+  const others = S.places.albums.filter((x) => x.id !== a.id);
+  if (!others.length) return toast("No hay otros álbumes con los que unir.");
+  // Los más cercanos en fecha, primero.
+  const t = (x) => Math.abs(new Date(x.start) - new Date(a.start));
+  others.sort((x, y) => t(x) - t(y));
+  const sel = el("select", { class: "input" }, others.map((o) => el("option", { value: o.id }, `${o.name} (${o.count})`)));
+  const ok = await confirmDialog(`Unir con «${a.name}»`, [["Elige el álbum que quieres unir a este. Las fotos no se mueven: solo cambia el álbum en el catálogo."]], "Unir", sel, false);
+  if (!ok) return;
+  await safe(async () => { await invoke("merge_albums", { into: a.id, from: Number(sel.value) }); await loadPhotos(); toast("Álbumes unidos."); });
+}
+
+async function splitAt(a, dKey) {
+  const firstOfDay = S.shown.filter((p) => ymd(p.date) === dKey).sort((x, y) => (x.date < y.date ? -1 : 1))[0];
+  const d = parseDate(firstOfDay.date);
+  const ok = await confirmDialog("Dividir álbum", [[`Las fotos desde el ${fmtDay.format(d)} pasarán a un álbum nuevo. Las fotos no se mueven: solo cambia el catálogo.`]], "Dividir", null, false);
+  if (!ok) return;
+  await safe(async () => {
+    const id = await invoke("split_album", { albumId: a.id, fromPhotoId: firstOfDay.id });
+    await loadPhotos();
+    toast("Álbum dividido.");
+  });
+}
+
+// ---------- carpetas ----------
+function renderFolders(v) {
+  const F = S.folders || [];
+  const key = (f) => `${f.volume_id}|${f.folder}`;
+  const selCount = () => [...S.folderSel].filter((k) => F.some((f) => key(f) === k)).length;
+  const btnView = el("button", { class: "btn primary", onclick: () => openFolders(F.filter((f) => S.folderSel.has(key(f)))) });
+  const refresh = () => {
+    const n = selCount();
+    btnView.disabled = n === 0;
+    btnView.textContent = n > 1 ? `Ver las ${n} carpetas juntas` : n === 1 ? "Ver la carpeta" : "Marca una o varias carpetas";
+  };
+  v.append(el("div", { class: "section-head" }, el("h1", {}, "Carpetas"), btnView),
+    el("p", { class: "muted" }, "Marca varias carpetas (por ejemplo Cámara y WhatsApp) para verlas juntas, ordenadas por fecha o por lugar."));
+  if (!F.length) return v.append(el("p", { class: "muted" }, "Aún no hay carpetas. Pulsa «Añadir carpeta o unidad»."));
+  let vol = null;
+  for (const f of F) {
+    if (f.volume_label !== vol) {
+      vol = f.volume_label;
+      v.append(el("h2", { class: "vol-head" }, f.volume_label, f.connected ? null : el("span", { class: "approx" }, " · Unidad desconectada")));
+    }
+    const cb = el("input", { type: "checkbox", checked: S.folderSel.has(key(f)) });
+    cb.addEventListener("change", () => { if (cb.checked) S.folderSel.add(key(f)); else S.folderSel.delete(key(f)); refresh(); });
+    v.append(el("label", { class: "folder-row" }, cb,
+      el("div", { class: "fthumb" }, f.cover ? el("img", { src: fileSrc(f.cover), loading: "lazy", alt: "" }) : icon(ICON.folder)),
+      el("div", { class: "grow" },
+        el("div", { class: "fname" }, f.folder.split("/").pop() || f.volume_label),
+        el("div", { class: "fpath" }, f.full_path)),
+      el("span", { class: "muted" }, `${f.count} foto${f.count === 1 ? "" : "s"}`),
+      el("button", { class: "btn small ghost", onclick: (e) => { e.preventDefault(); openFolders([f]); } }, "Abrir")));
+  }
+  refresh();
+}
+
+function openFolders(list) {
+  if (!list.length) return;
+  const names = list.map((f) => f.folder.split("/").pop() || f.volume_label);
+  go({ kind: "carpetas-sel", folders: list.map((f) => [f.volume_id, f.folder]), title: names.join(" + ") });
 }
 
 // ---------- revisar: la app solo señala, nunca borra ----------
@@ -225,7 +425,7 @@ function renderReview(v) {
   }, `${label} (${n})`);
   v.append(
     el("div", { class: "section-head" }, el("h1", {}, "Revisar")),
-    el("p", { class: "muted" }, "App Fotos no borra nada. Aquí te señala copias repetidas y fotos borrosas; si quieres eliminar alguna, ábrela en el Explorador y bórrala tú. La próxima vez que busques cambios desaparecerá de esta lista."),
+    el("p", { class: "muted" }, "Aquí tienes las copias repetidas y las fotos que parecen borrosas. Nada se borra solo: si quieres eliminar alguna, selecciónala o usa «Eliminar esta copia», y la app te pedirá confirmación antes de enviarla a la Papelera."),
     el("div", { style: "display:flex;gap:8px;margin:12px 0 4px" },
       tab("duplicadas", "Duplicadas", R.duplicates.length),
       tab("borrosas", "Borrosas", R.blurry.length)),
@@ -292,11 +492,12 @@ async function rotate(ids) {
 }
 
 // ---------- confirmar ----------
-function confirmDialog(title, paragraphs, okLabel) {
+function confirmDialog(title, paragraphs, okLabel, extra = null, danger = true) {
   return new Promise((resolve) => {
     $("c-title").textContent = title;
-    $("c-text").replaceChildren(...paragraphs.filter(Boolean).map(([t, cls]) => el("p", { class: cls || false }, t)));
+    $("c-text").replaceChildren(...paragraphs.filter(Boolean).map(([t, cls]) => el("p", { class: cls || false }, t)), ...(extra ? [extra] : []));
     $("c-ok").textContent = okLabel;
+    $("c-ok").className = `btn ${danger ? "danger" : "primary"}`;
     $("confirm").hidden = false;
     $("c-cancel").focus();
     const done = (v) => { $("confirm").hidden = true; $("c-ok").onclick = $("c-cancel").onclick = null; document.removeEventListener("keydown", esc, true); resolve(v); };
@@ -305,6 +506,14 @@ function confirmDialog(title, paragraphs, okLabel) {
     $("c-ok").onclick = () => done(true);
     $("c-cancel").onclick = () => done(false);
   });
+}
+
+async function promptDialog(title, value, hint) {
+  const input = el("input", { class: "input", type: "text", value });
+  setTimeout(() => { input.focus(); input.select(); }, 0);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") $("c-ok").click(); });
+  const ok = await confirmDialog(title, [[hint, "hint"]], "Guardar", input, false);
+  return ok ? input.value : null;
 }
 
 // ---------- eliminar (Papelera de Windows, siempre con confirmación) ----------
@@ -341,7 +550,7 @@ async function removeVolume(vol) {
   const ok = await confirmDialog(`¿Quitar «${vol.label}» del catálogo?`, [
     ["App Fotos dejará de mostrar las fotos de esta unidad."],
     ["No se borra ninguna foto del disco. Puedes volver a añadirla cuando quieras."],
-  ], "Quitar del catálogo");
+  ], "Quitar del catálogo", null, false);
   if (!ok) return;
   await safe(async () => {
     await invoke("remove_volume", { volumeId: vol.id });
@@ -371,7 +580,7 @@ function tile(p, i) {
     "data-id": p.id,
     style: `width:calc(var(--row) * ${ar.toFixed(3)});flex-grow:${Math.round(ar * 100)}`,
     title: `${p.name}${p.date_approx ? " · fecha aproximada" : ""}${p.offline ? " · unidad desconectada" : ""}`,
-    onclick: () => (S.selected.size ? toggleSelect(p.id) : openViewer(i)),
+    onclick: () => (S.selected.size ? toggleSelect(p.id) : i >= 0 && openViewer(i)),
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); t.click(); } },
   });
   t.append(el("button", {

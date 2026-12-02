@@ -120,6 +120,8 @@ pub fn scan(
     // 3. Solo si el escaneo terminó: lo que no se ha visto ya no está.
     if !report.cancelled {
         report.missing = catalog.mark_missing(volume_id, &rel_folder, gen)?;
+        // Lugares y álbumes virtuales (solo en el catálogo).
+        crate::places::update_albums(catalog)?;
         progress.done = progress.total;
         progress.current.clear();
         on_progress(&progress);

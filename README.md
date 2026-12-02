@@ -32,7 +32,16 @@ miniaturas se guardan en `%LOCALAPPDATA%\AppFotos`.
     «Abrir ubicación en el Explorador». Corrección de fecha solo en el catálogo.
   - Aviso al conectar un pendrive: abrir su catálogo o añadirlo por primera vez.
 - [x] Sección «Revisar»: duplicadas y borrosas. La app solo las señala; nunca borra.
-- [ ] Paso 3: lugares, álbumes y caras
+- [x] Paso 3a: lugares y álbumes virtuales
+  - Nombre del lugar sin conexión con GeoNames (ciudades de más de 1000
+    habitantes, CC BY 4.0, incluida en la app mediante `reverse_geocoder`).
+  - Álbumes por viaje: GPS a menos de 30 km y sin huecos de más de 36 h,
+    p. ej. «Belluno · 12–14 agosto 2025». Visitas lejanas en el tiempo, aparte.
+  - Fotos sin GPS entre dos fotos del mismo álbum (≤ 6 h): se sugieren y la
+    usuaria confirma o descarta. Nunca se inventa una ubicación.
+  - Renombrar, dividir y unir álbumes; los nuevos escaneos respetan los cambios.
+  - Vista «Carpetas» con selección de varias y orden por fecha o por lugar.
+- [ ] Paso 3b: caras (opcional, sin conexión)
 - [ ] Paso 4: pruebas e instalador para Windows
 
 ## Pruebas

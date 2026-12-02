@@ -12,6 +12,7 @@ pub mod delete;
 pub mod error;
 pub mod metadata;
 pub mod paths;
+pub mod places;
 pub mod scanner;
 pub mod thumbs;
 pub mod volume;

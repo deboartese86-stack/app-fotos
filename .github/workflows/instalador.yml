@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -40,3 +43,11 @@ jobs:
           name: AppFotos-${{ steps.version.outputs.v }}-instalador-windows
           path: target/release/bundle/nsis/*.exe
           if-no-files-found: error
+      - name: Publicar en «Releases» (enlace de descarga directa)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.version.outputs.v }}
+        run: |
+          gh release view "v$V" > /dev/null 2>&1 || gh release create "v$V" --title "App Fotos $V" --latest --notes "Descarga directa. Teléfono Android: toca el archivo .apk. PC con Windows: haz clic en el archivo .exe." || true
+          gh release upload "v$V" target/release/bundle/nsis/*.exe --clobber

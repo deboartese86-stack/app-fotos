@@ -21,6 +21,10 @@ const IT = {
   "¿Quién sale en estas fotos?": "Chi c'è in queste foto?",
   "Listo. Ya salen en Personas. Las fotos no se han tocado.": "Fatto. Ora compaiono in Persone. Le foto non sono state toccate.",
   "Si alguna foto no es de esta persona, selecciónala y pulsa «Mover a…»: puedes quitarla o pasarla a otra persona.": "Se qualche foto non è di questa persona, selezionala e premi «Sposta in…»: puoi toglierla o passarla a un'altra persona.",
+  "¿Hay fotos que no son de esta persona? Pulsa «Seleccionar fotos», toca esas fotos y luego «Mover a otra persona». También puedes mantener el dedo pulsado sobre una foto para empezar a seleccionar.": "Ci sono foto che non sono di questa persona? Premi «Seleziona foto», tocca quelle foto e poi «Sposta a un'altra persona». Puoi anche tenere premuto il dito su una foto per iniziare a selezionare.",
+  "Seleccionar fotos": "Seleziona foto",
+  "Otra persona": "Altra persona",
+  "Mover a otra persona": "Sposta a un'altra persona",
   "Ráfagas de fotos casi iguales hechas en pocos segundos. La primera de cada grupo es la más nítida. Nada se borra solo: tú eliges.": "Raffiche di foto quasi uguali scattate in pochi secondi. La prima di ogni gruppo è la più nitida. Niente si cancella da solo: scegli tu.",
   "No hay fotos parecidas. Si acabas de añadir fotos, la app aún puede estar mirándolas.": "Non ci sono foto simili. Se hai appena aggiunto delle foto, l'app potrebbe ancora controllarle.",
   "La más nítida": "La più nitida",
@@ -455,6 +459,8 @@ const IT = {
 
 // Textos con números o nombres dentro.
 const IT_RE = [
+  [/^Mover a otra persona \(1 foto\)$/, "Sposta a un'altra persona (1 foto)"],
+  [/^Mover a otra persona \((\d+) fotos\)$/, "Sposta a un'altra persona ($1 foto)"],
   [/^Listo\. Pasadas a la persona nueva\. Las fotos no se han tocado\.$/, "Fatto. Passate alla nuova persona. Le foto non sono state toccate."],
   [/^Listo\. Pasadas a esa persona\. Las fotos no se han tocado\.$/, "Fatto. Passate a quella persona. Le foto non sono state toccate."],
   [/^Listo\. Pasadas a (.+)\. Las fotos no se han tocado\.$/, "Fatto. Passate a $1. Le foto non sono state toccate."],

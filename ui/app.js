@@ -322,6 +322,7 @@ async function go(view, back = false) {
     if (S.hist.length > 50) S.hist.shift();
   }
   S.view = view;
+  S.selectMode = false;
   S.selected.clear();
   updateSelection();
   $("search").value = "";
@@ -334,7 +335,7 @@ async function go(view, back = false) {
 function renderView() {
   const v = $("view");
   v.replaceChildren();
-  v.classList.toggle("selecting", S.selected.size > 0);
+  v.classList.toggle("selecting", S.selected.size > 0 || !!S.selectMode);
   if (S.view.kind === "lugares") return renderAlbums(v);
   if (S.view.kind === "lugar") return renderPlace(v);
   if (S.view.kind === "album") return renderAlbum(v);
@@ -347,10 +348,13 @@ function renderView() {
       el("button", { class: "btn ghost", onclick: () => go({ kind: "personas" }) }, "← Personas"),
       faceImg(per, "person-head"),
       el("h1", {}, per.name || "Sin nombre"),
+      el("button", { class: `btn${S.selectMode || S.selected.size ? "" : " primary"}`, id: "person-select",
+        onclick: () => { S.selectMode = !(S.selectMode || S.selected.size); if (!S.selectMode) S.selected.clear(); updateSelection(); } },
+        S.selectMode || S.selected.size ? "Terminar" : "Seleccionar fotos"),
       el("button", { class: "btn small", onclick: () => safe(() => namePerson(per)) }, per.name ? "Cambiar nombre" : "Ponerle nombre"),
       el("button", { class: "btn small", onclick: () => safe(() => mergePerson(per)) }, "Es la misma persona que…"),
       el("button", { class: "btn small ghost", onclick: () => safe(() => hidePerson(per)) }, per.hidden ? "Mostrar" : "Ocultar")),
-      el("p", { class: "muted" }, "Si alguna foto no es de esta persona, selecciónala y pulsa «Mover a…»: puedes quitarla o pasarla a otra persona."));
+      el("p", { class: "hint" }, "¿Hay fotos que no son de esta persona? Pulsa «Seleccionar fotos», toca esas fotos y luego «Mover a otra persona». También puedes mantener el dedo pulsado sobre una foto para empezar a seleccionar."));
   }
 
   if (S.view.kind === "revisar") return renderReview(v);
@@ -1005,6 +1009,7 @@ function toggleSelect(id) {
   updateSelection();
 }
 function clearSelection() {
+  S.selectMode = false;
   S.selected.clear();
   updateSelection();
 }
@@ -1012,9 +1017,20 @@ function updateSelection() {
   const n = S.selected.size;
   $("selbar").hidden = n === 0;
   $("sel-count").textContent = window.innerWidth <= 700 ? String(n) : n === 1 ? "1 seleccionada" : `${n} seleccionadas`;
-  $("sel-album").querySelector(".lbl").textContent = S.view.kind === "mialbum" ? "Quitar del álbum" : S.view.kind === "persona" ? "Mover a…" : "Añadir a álbum";
+  $("sel-album").querySelector(".lbl").textContent = S.view.kind === "mialbum" ? "Quitar del álbum" : S.view.kind === "persona" ? "Otra persona" : "Añadir a álbum";
   $("sel-private").querySelector(".lbl").textContent = S.view.kind === "privada" ? "Sacar de privada" : "Privada";
-  $("view").classList.toggle("selecting", n > 0);
+  $("view").classList.toggle("selecting", n > 0 || !!S.selectMode);
+  const inPerson = S.view.kind === "persona";
+  $("sel-move").hidden = inPerson;
+  const pm = $("person-move");
+  pm.hidden = !(inPerson && n > 0);
+  pm.querySelector(".lbl").textContent = n === 1 ? "Mover a otra persona (1 foto)" : `Mover a otra persona (${n} fotos)`;
+  const ps = $("person-select");
+  if (ps) {
+    const on = S.selectMode || n > 0;
+    ps.textContent = on ? "Terminar" : "Seleccionar fotos";
+    ps.classList.toggle("primary", !on);
+  }
   document.querySelectorAll(".tile[data-id]").forEach((t) =>
     t.classList.toggle("selected", S.selected.has(Number(t.dataset.id))));
   document.querySelectorAll(".gcheck").forEach((b) =>
@@ -1122,12 +1138,17 @@ function tile(p, i) {
     "data-id": p.id,
     style: `width:calc(var(--row) * ${ar.toFixed(3)});flex-grow:${Math.round(ar * 100)}`,
     title: `${p.name}${p.date_approx ? " · fecha aproximada" : ""}${p.offline ? " · unidad desconectada" : ""}`,
-    onclick: () => (S.selected.size ? toggleSelect(p.id) : i >= 0 && openViewer(i)),
+    onclick: () => {
+      if (t._long) { t._long = false; return; }
+      if (S.selected.size || S.selectMode) toggleSelect(p.id); else if (i >= 0) openViewer(i);
+    },
+    oncontextmenu: (e) => e.preventDefault(),
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); t.click(); } },
   });
+  longPress(t, () => { t._long = true; if (!S.selected.has(p.id)) toggleSelect(p.id); if (navigator.vibrate) navigator.vibrate(30); });
   t.append(el("button", {
     class: "check", title: "Seleccionar", "aria-label": "Seleccionar",
-    onclick: (e) => { e.stopPropagation(); toggleSelect(p.id); },
+    onclick: (e) => { e.stopPropagation(); if (t._long) { t._long = false; return; } toggleSelect(p.id); },
   }, icon("M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z")));
   if (p.thumb) {
     t.append(el("img", { src: fileSrc(p.thumb), loading: "lazy", alt: p.name, class: p.rotation ? `rot${p.rotation}` : false }));
@@ -1143,6 +1164,21 @@ function tile(p, i) {
   return t;
 }
 
+// Mantener pulsado (medio segundo) para seleccionar, sin mover el dedo.
+function longPress(node, fn) {
+  let timer = null, x = 0, y = 0;
+  const stop = () => { clearTimeout(timer); timer = null; };
+  node.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    node._long = false; x = e.clientX; y = e.clientY; stop();
+    timer = setTimeout(() => { timer = null; fn(); }, 500);
+  });
+  node.addEventListener("pointermove", (e) => { if (timer && Math.hypot(e.clientX - x, e.clientY - y) > 10) stop(); });
+  ["pointerup", "pointercancel", "pointerleave"].forEach((ev) => node.addEventListener(ev, stop));
+  // Si el dedo se levanta tras la pulsación larga, que el clic no deshaga la selección.
+  node.addEventListener("click", () => setTimeout(() => { node._long = false; }, 0), true);
+}
+
 // ---------- visor ----------
 // ---------- ampliar la foto: pellizcar, doble toque/clic, rueda; deslizar para pasar ----------
 // ---------- botón «Atrás» del teléfono ----------
@@ -1151,7 +1187,7 @@ window.appBack = () => {
   if (!$("confirm").hidden) { $("c-cancel").click(); return true; }
   if (!$("editor").hidden) { $("e-cancel").click(); return true; }
   if (!$("viewer").hidden) { closeViewer(); return true; }
-  if (S.selected.size) { clearSelection(); return true; }
+  if (S.selected.size || S.selectMode) { clearSelection(); return true; }
   if ($("search").value) { $("search").value = ""; applySearch(); return true; }
   const prev = (S.hist || []).pop();
   if (prev) { go(prev, true); return true; }
@@ -2503,6 +2539,7 @@ $("nav-receive").addEventListener("click", () => safe(receiveFlow));
 $("sel-private").addEventListener("click", () => safe(selectionPrivate));
 $("sel-zip").addEventListener("click", () => safe(() => zipFlow([...S.selected])));
 $("sel-album").addEventListener("click", () => safe(selectionAlbum));
+$("person-move").addEventListener("click", () => safe(selectionAlbum));
 $("sel-share").addEventListener("click", () => safe(() => share([...S.selected])));
 $("sel-move").addEventListener("click", () => safe(() => moveFlow([...S.selected])));
 $("v-fav").addEventListener("click", () => safe(viewerFavorite));

@@ -1067,8 +1067,8 @@ async function deleteFlow(photoIds, fileIds, photoCount) {
   const mob = isMobile();
   const paras = [
     mob
-      ? [`Se moverá${pv.files > 1 ? "n" : ""} ${pv.files} archivo${pv.files > 1 ? "s" : ""} a la Papelera de App Fotos. Podrás recuperarlos durante 30 días; después se borran solos.`]
-      : [`Se enviará${pv.files > 1 ? "n" : ""} ${pv.files} archivo${pv.files > 1 ? "s" : ""} a la Papelera de reciclaje. Podrás recuperarlos desde allí.`],
+      ? [`Se moverá${pv.files > 1 ? "n" : ""} ${pv.files} archivo${pv.files > 1 ? "s" : ""} a la Papelera de App Fotos. Podrás recuperarlo${pv.files > 1 ? "s" : ""} durante 30 días; después se borra${pv.files > 1 ? "n" : ""} solo${pv.files > 1 ? "s" : ""}.`]
+      : [`Se enviará${pv.files > 1 ? "n" : ""} ${pv.files} archivo${pv.files > 1 ? "s" : ""} a la Papelera de reciclaje. Podrás recuperarlo${pv.files > 1 ? "s" : ""} desde allí.`],
     photoIds.length && pv.files > photoIds.length ? ["Algunas fotos están guardadas en más de un sitio: se eliminarán todas sus copias."] : null,
     pv.removable && !mob ? [`Atención: ${pv.removable} de ellos están en un pendrive o disco externo. Windows no tiene Papelera ahí, así que se borrarán definitivamente.`, "warn-text"] : null,
     pv.offline ? [`${pv.offline} copia${pv.offline > 1 ? "s están" : " está"} en una unidad desconectada y no se eliminará${pv.offline > 1 ? "n" : ""} ahora.`] : null,
@@ -2220,7 +2220,7 @@ async function moveFlow(photoIds, fileIds = []) {
     return toast(plan.already_there ? `Ya están en «${dest.label}».` : "Esas fotos están en una unidad desconectada.");
   }
   const paras = [
-    [`Se moverán ${plan.files} archivo${plan.files > 1 ? "s" : ""} (${fmtSize(plan.bytes)}) a «${dest.label}», ${where}.`],
+    [`Se moverá${plan.files > 1 ? "n" : ""} ${plan.files} archivo${plan.files > 1 ? "s" : ""} (${fmtSize(plan.bytes)}) a «${dest.label}», ${where}.`],
     ["Cada foto se copia, se comprueba que la copia es idéntica y solo entonces se quita del sitio original. Si algo falla, el original se queda donde estaba."],
     plan.already_there ? [`${plan.already_there} ya están en «${dest.label}» y no se tocan.`] : null,
     plan.offline ? [`${plan.offline} están en una unidad desconectada y no se moverán ahora.`] : null,

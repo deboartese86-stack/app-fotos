@@ -25,6 +25,8 @@ pub struct PersonRow {
     pub name: Option<String>,
     pub hidden: bool,
     pub cover_face: i64,
+    /// Miniatura de la foto de portada (por si la cara se marcó a mano y no tiene recorte).
+    pub cover_thumb: Option<String>,
     pub photo_ids: Vec<i64>,
 }
 
@@ -1377,7 +1379,7 @@ impl Catalog {
 
     /// Caras ya asignadas a una persona: (persona, números de la cara).
     pub fn assigned_faces(&self) -> Result<Vec<(i64, Vec<f32>)>> {
-        let mut st = self.conn.prepare("SELECT person_id, emb FROM faces WHERE person_id IS NOT NULL AND excluded = 0")?;
+        let mut st = self.conn.prepare("SELECT person_id, emb FROM faces WHERE person_id IS NOT NULL AND excluded = 0 AND length(emb) > 0")?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, crate::faces::from_blob(&r.get::<_, Vec<u8>>(1)?))))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
@@ -1395,7 +1397,7 @@ impl Catalog {
     /// Personas con su nombre, si están ocultas, la cara de portada y sus fotos.
     pub fn persons(&self) -> Result<Vec<PersonRow>> {
         let mut st = self.conn.prepare(
-            "SELECT pe.id, pe.name, pe.hidden, f.id, f.photo_id, f.score * f.w * f.h
+            "SELECT pe.id, pe.name, pe.hidden, f.id, f.photo_id, f.score * f.w * f.h, p.thumb
              FROM persons pe JOIN faces f ON f.person_id = pe.id AND f.excluded = 0
              JOIN photos p ON p.id = f.photo_id AND p.private = 0
              ORDER BY pe.id",
@@ -1403,18 +1405,19 @@ impl Catalog {
         let mut out: Vec<PersonRow> = Vec::new();
         let mut best: Vec<f64> = Vec::new();
         let rows = st.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, bool>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, f64>(5)?))
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, bool>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, f64>(5)?, r.get::<_, Option<String>>(6)?))
         })?;
         for row in rows {
-            let (id, name, hidden, face, photo, quality) = row?;
+            let (id, name, hidden, face, photo, quality, thumb) = row?;
             if out.last().map(|p| p.id) != Some(id) {
-                out.push(PersonRow { id, name, hidden, cover_face: face, photo_ids: Vec::new() });
+                out.push(PersonRow { id, name, hidden, cover_face: face, cover_thumb: None, photo_ids: Vec::new() });
                 best.push(-1.0);
             }
             let i = out.len() - 1;
             if quality > best[i] {
                 best[i] = quality;
                 out[i].cover_face = face;
+                out[i].cover_thumb = thumb;
             }
             if !out[i].photo_ids.contains(&photo) {
                 out[i].photo_ids.push(photo);
@@ -1455,6 +1458,35 @@ impl Catalog {
             "UPDATE faces SET excluded = 1 WHERE person_id = ?1 AND photo_id = ?2",
             params![person_id, photo_id],
         )?;
+        Ok(())
+    }
+
+    /// «Es otra persona»: pasa estas fotos a la persona `to`. Si vienen de otra
+    /// persona (`from`), se mueven sus caras; si la foto no tenía cara
+    /// reconocida, se apunta a mano.
+    pub fn add_photos_to_person(&self, to: i64, from: Option<i64>, photo_ids: &[i64]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for &pid in photo_ids {
+            let moved = match from {
+                Some(f) => tx.execute(
+                    "UPDATE faces SET person_id = ?1, excluded = 0 WHERE person_id = ?2 AND photo_id = ?3",
+                    params![to, f, pid],
+                )?,
+                None => 0,
+            };
+            let already: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM faces WHERE person_id = ?1 AND photo_id = ?2 AND excluded = 0)",
+                params![to, pid],
+                |r| r.get(0),
+            )?;
+            if moved == 0 && !already {
+                tx.execute(
+                    "INSERT INTO faces (photo_id, x, y, w, h, score, emb, person_id) VALUES (?1, 0, 0, 0, 0, -1, x'', ?2)",
+                    params![pid, to],
+                )?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 

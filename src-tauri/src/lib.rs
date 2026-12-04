@@ -1073,6 +1073,7 @@ struct PersonOut {
     name: Option<String>,
     hidden: bool,
     cover: String,
+    cover_thumb: Option<String>,
     photo_ids: Vec<i64>,
 }
 
@@ -1093,6 +1094,7 @@ fn persons(state: State<AppState>) -> CmdResult<Vec<PersonOut>> {
             name: p.name,
             hidden: p.hidden,
             cover: dir.join(format!("{}.jpg", p.cover_face)).to_string_lossy().into_owned(),
+            cover_thumb: p.cover_thumb,
             photo_ids: p.photo_ids,
         })
         .collect();
@@ -1114,6 +1116,21 @@ fn person_hide(state: State<AppState>, id: i64, hidden: bool) -> CmdResult<()> {
 #[tauri::command]
 fn person_merge(state: State<AppState>, into: i64, from: i64) -> CmdResult<()> {
     state.catalog.lock().unwrap().merge_persons(into, from).map_err(err)
+}
+
+#[tauri::command]
+fn person_add_photos(state: State<AppState>, to: i64, from: Option<i64>, photo_ids: Vec<i64>) -> CmdResult<()> {
+    state.catalog.lock().unwrap().add_photos_to_person(to, from, &photo_ids).map_err(err)
+}
+
+/// Persona nueva (con nombre) para pasarle fotos.
+#[tauri::command]
+fn person_create(state: State<AppState>, name: String) -> CmdResult<i64> {
+    let cat = state.catalog.lock().unwrap();
+    let id = cat.new_person().map_err(err)?;
+    let name = name.trim();
+    cat.rename_person(id, if name.is_empty() { None } else { Some(name) }).map_err(err)?;
+    Ok(id)
 }
 
 #[tauri::command]
@@ -1348,6 +1365,8 @@ pub fn run() {
             person_hide,
             person_merge,
             person_remove_photo,
+            person_add_photos,
+            person_create,
             content_search,
             similar,
             similar_ok,

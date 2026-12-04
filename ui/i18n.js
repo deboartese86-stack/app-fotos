@@ -11,6 +11,16 @@ function setLang(l) {
 }
 
 const IT = {
+  "¿De quién es esta foto?": "Di chi è questa foto?",
+  "¿De quién son estas fotos?": "Di chi sono queste foto?",
+  "Solo se quitan de aquí": "Vengono solo tolte da qui",
+  "Persona nueva…": "Nuova persona…",
+  "Persona nueva": "Nuova persona",
+  "A una persona…": "A una persona…",
+  "Para que salgan en Personas": "Per farle comparire in Persone",
+  "¿Quién sale en estas fotos?": "Chi c'è in queste foto?",
+  "Listo. Ya salen en Personas. Las fotos no se han tocado.": "Fatto. Ora compaiono in Persone. Le foto non sono state toccate.",
+  "Si alguna foto no es de esta persona, selecciónala y pulsa «Mover a…»: puedes quitarla o pasarla a otra persona.": "Se qualche foto non è di questa persona, selezionala e premi «Sposta in…»: puoi toglierla o passarla a un'altra persona.",
   "Ráfagas de fotos casi iguales hechas en pocos segundos. La primera de cada grupo es la más nítida. Nada se borra solo: tú eliges.": "Raffiche di foto quasi uguali scattate in pochi secondi. La prima di ogni gruppo è la più nitida. Niente si cancella da solo: scegli tu.",
   "No hay fotos parecidas. Si acabas de añadir fotos, la app aún puede estar mirándolas.": "Non ci sono foto simili. Se hai appena aggiunto delle foto, l'app potrebbe ancora controllarle.",
   "La más nítida": "La più nitida",
@@ -445,6 +455,9 @@ const IT = {
 
 // Textos con números o nombres dentro.
 const IT_RE = [
+  [/^Listo\. Pasadas a la persona nueva\. Las fotos no se han tocado\.$/, "Fatto. Passate alla nuova persona. Le foto non sono state toccate."],
+  [/^Listo\. Pasadas a esa persona\. Las fotos no se han tocado\.$/, "Fatto. Passate a quella persona. Le foto non sono state toccate."],
+  [/^Listo\. Pasadas a (.+)\. Las fotos no se han tocado\.$/, "Fatto. Passate a $1. Le foto non sono state toccate."],
   [/^(\d+) visitas · (\d+) fotos$/, "$1 visite · $2 foto"],
   [/^(\d+) visitas, de la más reciente a la más antigua\. Toca una para ver sus fotos\.$/, "$1 visite, dalla più recente alla più vecchia. Toccane una per vedere le foto."],
   [/^Parecidas \((\d+)\)$/, "Simili ($1)"],

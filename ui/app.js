@@ -306,10 +306,10 @@ function renderDrives() {
         el("span", { class: "sub" }, v.connected ? `${v.photo_count} fotos · ${v.mount_root}` : "Unidad desconectada")),
     ));
   }
-  const TOOL_VIEWS = ["herramientas", "revisar", "privada", "papelera", "personas", "persona"];
+  const TOOL_VIEWS = ["herramientas", "revisar", "privada", "papelera"];
   const sel = TOOL_VIEWS.includes(S.view.kind) ? "herramientas"
     : S.view.kind === "mialbum" ? "albumes" : S.view.kind === "carpetas-sel" ? "carpetas"
-    : ["album", "mapa-sel", "lugar"].includes(S.view.kind) ? "lugares" : S.view.kind === "recuerdo" ? "fotos" : S.view.kind;
+    : ["album", "mapa-sel", "lugar"].includes(S.view.kind) ? "lugares" : S.view.kind === "persona" ? "personas" : S.view.kind === "recuerdo" ? "fotos" : S.view.kind;
   document.querySelectorAll(".nav[data-view]").forEach((b) =>
     b.classList.toggle("active", b.dataset.view === sel));
 }
@@ -345,12 +345,12 @@ function renderView() {
     if (!per) return;
     v.append(el("div", { class: "section-head wrap" },
       el("button", { class: "btn ghost", onclick: () => go({ kind: "personas" }) }, "← Personas"),
-      el("img", { class: "person-head", src: fileSrc(per.cover), alt: "" }),
+      faceImg(per, "person-head"),
       el("h1", {}, per.name || "Sin nombre"),
       el("button", { class: "btn small", onclick: () => safe(() => namePerson(per)) }, per.name ? "Cambiar nombre" : "Ponerle nombre"),
       el("button", { class: "btn small", onclick: () => safe(() => mergePerson(per)) }, "Es la misma persona que…"),
       el("button", { class: "btn small ghost", onclick: () => safe(() => hidePerson(per)) }, per.hidden ? "Mostrar" : "Ocultar")),
-      el("p", { class: "muted" }, "Si alguna foto no es de esta persona, selecciónala y pulsa «No es esta persona»."));
+      el("p", { class: "muted" }, "Si alguna foto no es de esta persona, selecciónala y pulsa «Mover a…»: puedes quitarla o pasarla a otra persona."));
   }
 
   if (S.view.kind === "revisar") return renderReview(v);
@@ -1012,7 +1012,7 @@ function updateSelection() {
   const n = S.selected.size;
   $("selbar").hidden = n === 0;
   $("sel-count").textContent = window.innerWidth <= 700 ? String(n) : n === 1 ? "1 seleccionada" : `${n} seleccionadas`;
-  $("sel-album").querySelector(".lbl").textContent = S.view.kind === "mialbum" ? "Quitar del álbum" : S.view.kind === "persona" ? "No es esta persona" : "Añadir a álbum";
+  $("sel-album").querySelector(".lbl").textContent = S.view.kind === "mialbum" ? "Quitar del álbum" : S.view.kind === "persona" ? "Mover a…" : "Añadir a álbum";
   $("sel-private").querySelector(".lbl").textContent = S.view.kind === "privada" ? "Sacar de privada" : "Privada";
   $("view").classList.toggle("selecting", n > 0);
   document.querySelectorAll(".tile[data-id]").forEach((t) =>
@@ -1129,7 +1129,10 @@ function tile(p, i) {
     class: "check", title: "Seleccionar", "aria-label": "Seleccionar",
     onclick: (e) => { e.stopPropagation(); toggleSelect(p.id); },
   }, icon("M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z")));
-  if (p.thumb) t.append(el("img", { src: fileSrc(p.thumb), loading: "lazy", alt: p.name, class: p.rotation ? `rot${p.rotation}` : false }));
+  if (p.thumb) {
+    t.append(el("img", { src: fileSrc(p.thumb), loading: "lazy", alt: p.name, class: p.rotation ? `rot${p.rotation}` : false }));
+    if (p.kind !== "video" && !p.offline) hiRes.watch(t, p);
+  }
   else t.append(el("div", { class: "noimg" }, p.kind === "video" ? "Vídeo" : "Sin vista previa", el("br"), p.name));
   const badges = el("div", { class: "badges" });
   if (p.date_approx) badges.append(el("span", { class: "badge", title: "Fecha aproximada" }, "≈ fecha"));
@@ -1156,6 +1159,39 @@ window.appBack = () => {
   return false;
 };
 
+// ---------- fotos grandes en la cuadrícula: el original en vez de la miniatura ----------
+// Las miniaturas miden 360 px. Si se agrandan mucho (pellizcando) se verían
+// borrosas, así que para las fotos que están en pantalla se carga el original.
+const hiRes = (() => {
+  const THUMB = 360;
+  const need = () => (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--row")) || 150) * (window.devicePixelRatio || 1) > THUMB * 1.15;
+  const data = new WeakMap();
+  const upgrade = async (t) => {
+    const p = data.get(t);
+    if (!p || t.dataset.hi || !need()) return;
+    t.dataset.hi = "1";
+    if (/\.(heic|heif|dng|tiff?)$/i.test(p.name || "")) return;  // el visor web no los muestra
+    const path = await invoke("original_path", { photoId: p.id }).catch(() => null);
+    const img = t.querySelector("img");
+    if (!path || !img) return;
+    const big = new Image();
+    big.onload = () => { img.src = big.src; };
+    big.src = fileSrc(path);
+  };
+  const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) upgrade(e.target); }), { rootMargin: "200px" });
+  return {
+    watch(t, p) { data.set(t, p); io.observe(t); },
+    // Tras cambiar el tamaño: mejora las que ya están a la vista.
+    refresh() {
+      if (!need()) return;
+      document.querySelectorAll(".tile[data-id]").forEach((t) => {
+        const r = t.getBoundingClientRect();
+        if (r.bottom > -200 && r.top < window.innerHeight + 200) upgrade(t);
+      });
+    },
+  };
+})();
+
 // ---------- pellizcar en la cuadrícula: fotos más grandes o más pequeñas ----------
 const gridZoom = (() => {
   const root = document.documentElement;
@@ -1164,7 +1200,7 @@ const gridZoom = (() => {
   const set = (px, save) => {
     px = Math.round(Math.min(MAX, Math.max(MIN, px)));
     root.style.setProperty("--row", `${px}px`);
-    if (save) { try { localStorage.setItem("tamFotos", String(px)); } catch {} }
+    if (save) { try { localStorage.setItem("tamFotos", String(px)); } catch {} hiRes.refresh(); }
   };
   try { const v = Number(localStorage.getItem("tamFotos")); if (v) set(v, false); } catch {}
   const main = $("main");
@@ -1593,7 +1629,7 @@ function renderPersons(v) {
       : "No he encontrado a nadie que salga en más de una foto."));
   }
   const personCard = (p) => el("button", { class: "card person-card", onclick: () => go({ kind: "persona", id: p.id }) },
-    el("div", { class: "cover round" }, el("img", { src: fileSrc(p.cover), loading: "lazy", alt: "" })),
+    el("div", { class: "cover round" }, faceImg(p)),
     el("div", { class: "card-title" }, p.name || "Sin nombre"),
     el("div", { class: "card-sub" }, `${p.photo_ids.length} foto${p.photo_ids.length === 1 ? "" : "s"}`));
   if (shown.length) {
@@ -1603,6 +1639,30 @@ function renderPersons(v) {
   if (hidden.length) {
     v.append(el("h2", { class: "tools-sub" }, "Ocultas"), el("div", { class: "cards persons" }, hidden.map(personCard)));
   }
+}
+async function newPerson() {
+  const name = await promptDialog("Persona nueva", "", "Escribe su nombre, por ejemplo «Mamá» o «Lucía».");
+  if (!name || !name.trim()) return null;
+  return invoke("person_create", { name });
+}
+async function photosToPerson(ids) {
+  const P = await invoke("persons").catch(() => []);
+  const pick = await choose("¿Quién sale en estas fotos?", [
+    { icon: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z", label: "Persona nueva…", value: "__new" },
+    ...P.map((x) => ({ icon: ICON_PERSON, img: x.cover, imgAlt: x.cover_thumb, label: x.name || "Sin nombre", sub: `${x.photo_ids.length} fotos`, value: x.id })),
+  ]);
+  if (pick == null) return;
+  const to = pick === "__new" ? await newPerson() : pick;
+  if (to == null) return;
+  await invoke("person_add_photos", { to, from: null, photoIds: ids });
+  clearSelection();
+  toast("Listo. Ya salen en Personas. Las fotos no se han tocado.");
+}
+// Cara recortada; si no hay recorte (foto añadida a mano), la miniatura de la foto.
+function faceImg(p, cls) {
+  const img = el("img", { src: fileSrc(p.cover), loading: "lazy", alt: "", class: cls || false });
+  img.onerror = () => { if (p.cover_thumb && !img.dataset.alt) { img.dataset.alt = "1"; img.src = fileSrc(p.cover_thumb); } };
+  return img;
 }
 async function enableFaces() {
   await invoke("faces_enable", { on: true });
@@ -1631,7 +1691,7 @@ async function mergePerson(per) {
   const others = (S.persons || []).filter((p) => p.id !== per.id);
   if (!others.length) return toast("No hay otras personas con las que juntarla.");
   const pick = await choose("¿Con quién es la misma persona?", others.map((p) => ({
-    icon: ICON_PERSON, img: p.cover, label: p.name || "Sin nombre", sub: `${p.photo_ids.length} fotos`, value: p.id,
+    icon: ICON_PERSON, img: p.cover, imgAlt: p.cover_thumb, label: p.name || "Sin nombre", sub: `${p.photo_ids.length} fotos`, value: p.id,
   })), "Se juntarán sus fotos en una sola persona.");
   if (pick == null) return;
   // Se queda el nombre que haya; si los dos tienen, el de la persona que estás viendo.
@@ -1687,10 +1747,26 @@ async function deleteMyAlbum(a) {
 async function selectionAlbum() {
   const ids = [...S.selected];
   if (S.view.kind === "persona") {
-    for (const photoId of ids) await invoke("person_remove_photo", { id: S.view.id, photoId });
+    const others = (S.persons || []).filter((x) => x.id !== S.view.id);
+    const pick = await choose(ids.length === 1 ? "¿De quién es esta foto?" : "¿De quién son estas fotos?", [
+      { icon: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z", label: "No es esta persona", sub: "Solo se quitan de aquí", value: "__none" },
+      { icon: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z", label: "Persona nueva…", value: "__new" },
+      ...others.map((x) => ({ icon: ICON_PERSON, img: x.cover, imgAlt: x.cover_thumb, label: x.name || "Sin nombre", sub: `${x.photo_ids.length} fotos`, value: x.id })),
+    ]);
+    if (pick == null) return;
+    if (pick === "__none") {
+      for (const photoId of ids) await invoke("person_remove_photo", { id: S.view.id, photoId });
+      clearSelection();
+      await loadPhotos();
+      return toast("Listo. Esas fotos ya no salen en esta persona. Las fotos no se han tocado.");
+    }
+    const to = pick === "__new" ? await newPerson() : pick;
+    if (to == null) return;
+    await invoke("person_add_photos", { to, from: S.view.id, photoIds: ids });
     clearSelection();
     await loadPhotos();
-    return toast("Listo. Esas fotos ya no salen en esta persona. Las fotos no se han tocado.");
+    const who = pick === "__new" ? "la persona nueva" : (others.find((x) => x.id === pick)?.name || "esa persona");
+    return toast(`Listo. Pasadas a ${who}. Las fotos no se han tocado.`);
   }
   if (S.view.kind === "mialbum") {
     await invoke("my_album_edit", { id: S.view.id, name: null, add: [], remove: ids, delete: false });
@@ -1699,11 +1775,14 @@ async function selectionAlbum() {
     return toast("Quitadas del álbum. Las fotos no se han borrado.");
   }
   const albums = await invoke("my_albums");
+  const facesOn = (await invoke("faces_status").catch(() => null))?.enabled;
   const pick = await choose("¿A qué álbum?", [
     { icon: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z", label: "Nuevo álbum…", value: "__new" },
+    facesOn ? { icon: ICON_PERSON, label: "A una persona…", sub: "Para que salgan en Personas", value: "__person" } : null,
     ...albums.map(([id, name, list]) => ({ label: name, sub: `${list.length} fotos`, value: id })),
-  ]);
+  ].filter(Boolean));
   if (pick == null) return;
+  if (pick === "__person") return safe(() => photosToPerson(ids));
   if (pick === "__new") {
     if (await newMyAlbum(ids) == null) return;
   } else {
@@ -2170,7 +2249,7 @@ function choose(title, items, hint) {
     const list = el("div", { class: "choices" }, ...items.map((it) => el("button", {
       class: `choice${it.indent ? " indent" : ""}`,
       onclick: () => { picked = it.value; $("c-cancel").click(); },
-    }, it.img ? el("img", { class: "choice-img", src: fileSrc(it.img), alt: "" }) : icon(it.icon || ICON.folder), el("span", { class: "grow" }, el("span", {}, it.label), it.sub ? el("span", { class: "sub" }, it.sub) : null))));
+    }, it.img ? faceImg({ cover: it.img, cover_thumb: it.imgAlt }, "choice-img") : icon(it.icon || ICON.folder), el("span", { class: "grow" }, el("span", {}, it.label), it.sub ? el("span", { class: "sub" }, it.sub) : null))));
     confirmDialog(title, hint ? [[hint, "hint"]] : [], "", list, false).then(() => resolve(picked));
     $("c-ok").hidden = true;
     const restore = () => { $("c-ok").hidden = false; };

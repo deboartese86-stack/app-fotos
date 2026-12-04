@@ -211,6 +211,10 @@ async function loadPhotos() {
     });
   } else if (k === "favoritas") {
     S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => p.favorite);
+  } else if (k === "videos") {
+    // Solo una forma de verlos: los mismos vídeos del catálogo, por fecha.
+    S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => p.kind === "video")
+      .sort((x, y) => (y.date || "").localeCompare(x.date || ""));
   } else {
     S.photos = await invoke("timeline", { volumeId: k === "unidad" ? S.view.id : null });
   }
@@ -308,7 +312,7 @@ function renderDrives() {
   }
   const TOOL_VIEWS = ["herramientas", "revisar", "privada", "papelera"];
   const sel = TOOL_VIEWS.includes(S.view.kind) ? "herramientas"
-    : S.view.kind === "mialbum" ? "albumes" : S.view.kind === "carpetas-sel" ? "carpetas"
+    : ["mialbum", "favoritas", "videos"].includes(S.view.kind) ? "albumes" : S.view.kind === "carpetas-sel" ? "carpetas"
     : ["album", "mapa-sel", "lugar"].includes(S.view.kind) ? "lugares" : S.view.kind === "persona" ? "personas" : S.view.kind === "recuerdo" ? "fotos" : S.view.kind;
   document.querySelectorAll(".nav[data-view]").forEach((b) =>
     b.classList.toggle("active", b.dataset.view === sel));
@@ -388,8 +392,17 @@ function renderView() {
     v.append(el("p", { class: "hint" }, "Estas fotos no aparecen en ninguna otra parte de App Fotos. Siguen en su carpeta de siempre (no se mueven)."));
     if (!S.photos.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "Aún no hay fotos. Selecciona fotos en cualquier vista y pulsa «Privada»."));
   }
+  if (S.view.kind === "videos") {
+    v.append(el("div", { class: "section-head" },
+      el("button", { class: "btn ghost", onclick: () => go({ kind: "albumes" }) }, "← Álbumes"),
+      el("h1", {}, "Vídeos")));
+    if (!S.photos.length) return v.append(el("div", { class: "empty" }, bigIcon(ICON.play), el("h2", {}, "Aún no tienes vídeos"),
+      el("p", {}, "Aquí aparecerán todos tus vídeos, ordenados por fecha. Es solo una forma de verlos: no se mueven ni se copian.")));
+  }
   if (S.view.kind === "favoritas") {
-    v.append(el("div", { class: "section-head" }, el("h1", {}, "Favoritas")));
+    v.append(el("div", { class: "section-head" },
+      el("button", { class: "btn ghost", onclick: () => go({ kind: "albumes" }) }, "← Álbumes"),
+      el("h1", {}, "Favoritas")));
     if (!S.photos.length) return v.append(el("div", { class: "empty" }, bigIcon(ICON.heart), el("h2", {}, "Aún no tienes favoritas"),
       el("p", {}, "Toca el corazón al ver una foto, o selecciona varias y pulsa «Favorita». Es solo una marca en el catálogo: la foto no se mueve ni se copia.")));
   }
@@ -1742,8 +1755,24 @@ function renderMyAlbums(v) {
   v.append(el("div", { class: "section-head" }, el("h1", {}, "Álbumes"),
     el("button", { class: "btn primary", onclick: () => newMyAlbum([]) }, "Nuevo álbum")),
     el("p", { class: "muted" }, "Tus álbumes, con fotos de cualquier carpeta o unidad. Una foto puede estar en varios álbumes sin ocupar más espacio."));
-  if (!A.length) v.append(el("p", { class: "hint" }, "Aún no tienes álbumes propios. Selecciona fotos y pulsa «Añadir a álbum», o crea uno aquí."));
-  else v.append(el("div", { class: "cards" }, A.map(([id, name, ids]) => {
+  // Álbumes fijos: Favoritas y Vídeos (solo vistas del catálogo, sin copiar nada).
+  const all = [...(S.byId?.values() || [])];
+  const fixedCard = (kind, title, ico, list, unit) => {
+    const cover = list.find((p) => p.thumb);
+    const n = list.length;
+    return el("button", { class: "card", onclick: () => go({ kind }) },
+      el("div", { class: "cover" }, cover ? el("img", { src: fileSrc(cover.thumb), loading: "lazy", alt: "", class: cover.rotation ? `rot${cover.rotation}` : false }) : bigIcon(ico)),
+      el("div", { class: "card-title" }, title),
+      el("div", { class: "card-sub" }, `${n} ${unit}${n === 1 ? "" : "s"}`));
+  };
+  const byDate = (x, y) => (y.date || "").localeCompare(x.date || "");
+  const fixed = [
+    fixedCard("favoritas", "Favoritas", ICON.heart, all.filter((p) => p.favorite).sort(byDate), "foto"),
+    fixedCard("videos", "Vídeos", ICON.play, all.filter((p) => p.kind === "video").sort(byDate), "vídeo"),
+  ];
+  if (!A.length) v.append(el("div", { class: "cards" }, fixed),
+    el("p", { class: "hint" }, "Aún no tienes álbumes propios. Selecciona fotos y pulsa «Añadir a álbum», o crea uno aquí."));
+  else v.append(el("div", { class: "cards" }, ...fixed, ...A.map(([id, name, ids]) => {
     const cover = ids.map((x) => S.byId.get(x)).find((p) => p && p.thumb);
     const n = ids.filter((x) => S.byId.has(x)).length;
     return el("button", { class: "card", onclick: () => go({ kind: "mialbum", id }) },

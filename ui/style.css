@@ -507,4 +507,4 @@ body.mobile .person-move { bottom: calc(76px + env(safe-area-inset-bottom, 0px))
 
 /* ---------- iconos de la barra en verde (colores de la espiral) ---------- */
 .sidebar .nav svg { fill: url(#grad-espiral); }
-.sidebar .nav.active { background: rgba(33, 190, 154, .16); color: #1fae84; }
+.sidebar .nav, .sidebar .nav.active { color: #22c38a; }

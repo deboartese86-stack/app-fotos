@@ -445,6 +445,8 @@ const IT = {
 
 // Textos con números o nombres dentro.
 const IT_RE = [
+  [/^(\d+) visitas · (\d+) fotos$/, "$1 visite · $2 foto"],
+  [/^(\d+) visitas, de la más reciente a la más antigua\. Toca una para ver sus fotos\.$/, "$1 visite, dalla più recente alla più vecchia. Toccane una per vedere le foto."],
   [/^Parecidas \((\d+)\)$/, "Simili ($1)"],
   [/^(\d+) fotos parecidas$/, "$1 foto simili"],
   [/^Esta semana hace 1 año$/, "Questa settimana, 1 anno fa"],

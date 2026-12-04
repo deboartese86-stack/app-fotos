@@ -166,7 +166,7 @@ async function loadPhotos() {
     S.shown = [];
     return renderView();
   }
-  if (k === "lugares" || k === "album" || S.sortBy === "lugar") {
+  if (k === "lugares" || k === "lugar" || k === "album" || S.sortBy === "lugar") {
     S.places = await invoke("places");
     S.albumOf = new Map(S.places.members.map(([a, p]) => [p, a]));
   }
@@ -189,7 +189,7 @@ async function loadPhotos() {
     S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => ids.has(p.id));
     return applySearch();
   }
-  if (k === "lugares" || k === "carpetas") {
+  if (k === "lugares" || k === "lugar" || k === "carpetas") {
     if (k === "carpetas") S.folders = await invoke("folders");
     S.photos = [];
     S.shown = [];
@@ -309,7 +309,7 @@ function renderDrives() {
   const TOOL_VIEWS = ["herramientas", "revisar", "privada", "papelera", "personas", "persona"];
   const sel = TOOL_VIEWS.includes(S.view.kind) ? "herramientas"
     : S.view.kind === "mialbum" ? "albumes" : S.view.kind === "carpetas-sel" ? "carpetas"
-    : ["album", "mapa-sel"].includes(S.view.kind) ? "lugares" : S.view.kind === "recuerdo" ? "fotos" : S.view.kind;
+    : ["album", "mapa-sel", "lugar"].includes(S.view.kind) ? "lugares" : S.view.kind === "recuerdo" ? "fotos" : S.view.kind;
   document.querySelectorAll(".nav[data-view]").forEach((b) =>
     b.classList.toggle("active", b.dataset.view === sel));
 }
@@ -336,6 +336,7 @@ function renderView() {
   v.replaceChildren();
   v.classList.toggle("selecting", S.selected.size > 0);
   if (S.view.kind === "lugares") return renderAlbums(v);
+  if (S.view.kind === "lugar") return renderPlace(v);
   if (S.view.kind === "album") return renderAlbum(v);
   if (S.view.kind === "carpetas") return renderFolders(v);
   if (S.view.kind === "personas") return renderPersons(v);
@@ -721,20 +722,58 @@ function renderAlbums(v) {
     el("p", { class: "muted" }, "Álbumes creados con el GPS de tus fotos y una base de lugares sin conexión. Son solo una forma de verlas: las fotos no se mueven ni se copian."));
   if (!A.length) return v.append(el("div", { class: "empty" }, bigIcon(ICON.pin), el("h2", {}, "Aún no hay lugares"),
     el("p", {}, "Cuando añadas fotos con ubicación GPS aparecerán aquí agrupadas por viaje.")));
+  // Un sitio con muchas visitas sale una sola vez; dentro, sus visitas por fecha.
+  const groups = placeGroups();
+  v.append(el("div", { class: "cards" }, groups.map(([name, list]) => list.length === 1 ? albumCard(list[0]) : (() => {
+    const total = list.reduce((n, a) => n + a.count, 0);
+    const c = list[0];
+    return el("button", { class: "card", onclick: () => go({ kind: "lugar", name }) },
+      el("div", { class: "cover" }, c.cover ? el("img", { src: fileSrc(c.cover), loading: "lazy", alt: "", class: c.cover_rotation ? `rot${c.cover_rotation}` : false }) : bigIcon(ICON.pin)),
+      el("div", { class: "card-title" }, name),
+      el("div", { class: "card-sub" }, `${list.length} visitas · ${total} fotos`));
+  })())));
+}
+const placeOf = (a) => a.name.split(" · ")[0].trim();
+function placeGroups() {
+  const m = new Map();
+  for (const a of S.places.albums) {
+    const k = placeOf(a);
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(a);
+  }
+  for (const list of m.values()) list.sort((x, y) => (y.start || "").localeCompare(x.start || ""));
+  // Los sitios más recientes primero.
+  return [...m.entries()].sort((x, y) => (y[1][0].start || "").localeCompare(x[1][0].start || ""));
+}
+function renderPlace(v) {
+  const list = (placeGroups().find(([n]) => n === S.view.name) || [, []])[1];
+  v.append(el("div", { class: "section-head" },
+    el("button", { class: "btn ghost", onclick: () => go({ kind: "lugares" }) }, "← Lugares"),
+    el("h1", {}, S.view.name)),
+    el("p", { class: "muted" }, `${list.length} visitas, de la más reciente a la más antigua. Toca una para ver sus fotos.`));
+  if (!list.length) return;
+  v.append(el("div", { class: "cards" }, list.map(albumCard)));
+}
+function albumCard(a) {
   const sugCount = new Map();
-  for (const [a] of S.places.suggestions) sugCount.set(a, (sugCount.get(a) || 0) + 1);
-  v.append(el("div", { class: "cards" }, A.map((a) => el("button", { class: "card", onclick: () => go({ kind: "album", id: a.id }) },
+  for (const [x] of S.places.suggestions) sugCount.set(x, (sugCount.get(x) || 0) + 1);
+  return el("button", { class: "card", onclick: () => go({ kind: "album", id: a.id }) },
     el("div", { class: "cover" }, a.cover ? el("img", { src: fileSrc(a.cover), loading: "lazy", alt: "", class: a.cover_rotation ? `rot${a.cover_rotation}` : false }) : bigIcon(ICON.pin)),
     el("div", { class: "card-title" }, a.name),
     el("div", { class: "card-sub" }, `${a.count} foto${a.count === 1 ? "" : "s"}`,
-      sugCount.get(a.id) ? el("span", { class: "pill" }, `${sugCount.get(a.id)} sugerida${sugCount.get(a.id) > 1 ? "s" : ""}`) : null)))));
+      sugCount.get(a.id) ? el("span", { class: "pill" }, `${sugCount.get(a.id)} sugerida${sugCount.get(a.id) > 1 ? "s" : ""}`) : null));
 }
 
 function renderAlbum(v) {
   const a = S.places.albums.find((x) => x.id === S.view.id);
   if (!a) return v.append(el("p", { class: "muted" }, "Este álbum ya no existe."), el("button", { class: "btn", onclick: () => go({ kind: "lugares" }) }, "Volver a Lugares"));
   v.append(el("div", { class: "section-head" },
-    el("button", { class: "btn ghost", onclick: () => go({ kind: "lugares" }) }, "← Lugares"),
+    (() => {
+      const many = S.places.albums.filter((x) => placeOf(x) === placeOf(a)).length > 1;
+      return many
+        ? el("button", { class: "btn ghost", onclick: () => go({ kind: "lugar", name: placeOf(a) }) }, `← ${placeOf(a)}`)
+        : el("button", { class: "btn ghost", onclick: () => go({ kind: "lugares" }) }, "← Lugares");
+    })(),
     el("h1", {}, a.name),
     el("button", { class: "btn", onclick: () => renameAlbum(a) }, "Renombrar"),
     el("button", { class: "btn", onclick: () => mergeAlbum(a) }, "Unir con otro…")));

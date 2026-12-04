@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
 
 use crate::metadata::{MediaKind, PhotoMeta};
@@ -290,8 +290,11 @@ impl Catalog {
             std::fs::create_dir_all(dir)?;
         }
         let conn = Connection::open(path)?;
-        // Varias tareas (escaneo, análisis de contenido…) usan el catálogo a la vez.
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        // Varias tareas (escaneo, análisis de contenido, caras, la interfaz…)
+        // usan el catálogo a la vez: si otra está escribiendo, se espera su turno
+        // en lugar de fallar con «database is locked».
+        conn.busy_timeout(std::time::Duration::from_secs(120))?;
+        conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
         Ok(Self { conn })
@@ -342,7 +345,7 @@ impl Catalog {
     pub fn sync_connected(&self, present: &[VolumeInfo]) -> Result<(Vec<i64>, Vec<VolumeInfo>)> {
         let mut reconnected = Vec::new();
         let mut unknown = Vec::new();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let previously: Vec<(i64, String, bool)> = {
             let mut st = tx.prepare("SELECT id, key, connected FROM volumes")?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
@@ -547,9 +550,17 @@ impl Catalog {
         )?)
     }
 
+    /// Empieza una escritura reservando el turno desde el principio
+    /// (`BEGIN IMMEDIATE`). Con un `BEGIN` normal, si otra conexión escribe
+    /// mientras esta solo ha leído, SQLite devuelve «database is locked» al
+    /// instante sin esperar; así se espera hasta `busy_timeout`.
     pub fn begin(&self) -> Result<()> {
-        self.conn.execute_batch("BEGIN")?;
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
         Ok(())
+    }
+
+    fn write_tx(&self) -> Result<Transaction<'_>> {
+        Ok(Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?)
     }
 
     pub fn commit(&self) -> Result<()> {
@@ -815,7 +826,7 @@ impl Catalog {
     /// Deja de mostrar una unidad en la app. **No borra ningún archivo**:
     /// solo olvida su catálogo. Se puede volver a añadir cuando se quiera.
     pub fn remove_volume(&self, volume_id: i64) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute("DELETE FROM files WHERE volume_id = ?1", [volume_id])?;
         tx.execute("DELETE FROM sources WHERE volume_id = ?1", [volume_id])?;
         tx.execute("DELETE FROM volumes WHERE id = ?1", [volume_id])?;
@@ -969,7 +980,7 @@ impl Catalog {
         if into == from {
             return Ok(());
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute(
             "INSERT OR IGNORE INTO album_photos (album_id, photo_id, how)
              SELECT ?1, photo_id, how FROM album_photos WHERE album_id = ?2",
@@ -1223,7 +1234,7 @@ impl Catalog {
     }
 
     pub fn set_content(&self, id: i64, tags: &[(u16, f32)]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute("DELETE FROM photo_tags WHERE photo_id = ?1", [id])?;
         for (l, s) in tags {
             tx.execute("INSERT OR REPLACE INTO photo_tags (photo_id, label, score) VALUES (?1, ?2, ?3)", params![id, *l as i64, *s as f64])?;
@@ -1352,7 +1363,7 @@ impl Catalog {
 
     /// Guarda las caras de una foto y la marca como mirada. Devuelve el id de cada cara.
     pub fn add_faces(&self, photo_id: i64, faces: &[([f32; 4], f32, Vec<f32>)]) -> Result<Vec<i64>> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute("DELETE FROM faces WHERE photo_id = ?1", [photo_id])?;
         let mut ids = Vec::new();
         for (b, score, emb) in faces {
@@ -1441,7 +1452,7 @@ impl Catalog {
         if into == from {
             return Ok(());
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute("UPDATE faces SET person_id = ?1 WHERE person_id = ?2", params![into, from])?;
         tx.execute(
             "UPDATE persons SET name = COALESCE(name, (SELECT name FROM persons WHERE id = ?2)) WHERE id = ?1",
@@ -1465,7 +1476,7 @@ impl Catalog {
     /// persona (`from`), se mueven sus caras; si la foto no tenía cara
     /// reconocida, se apunta a mano.
     pub fn add_photos_to_person(&self, to: i64, from: Option<i64>, photo_ids: &[i64]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         for &pid in photo_ids {
             let moved = match from {
                 Some(f) => tx.execute(

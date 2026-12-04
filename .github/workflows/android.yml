@@ -25,7 +25,7 @@ jobs:
           echo "NDK: $ANDROID_NDK_LATEST_HOME"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
@@ -39,7 +39,7 @@ jobs:
       - name: Permisos, compartir y puente
         run: python3 android/patch.py
       - name: Compilar
-        run: npm run tauri -- android build --apk --target aarch64 --target armv7 --ci
+        run: npm run tauri -- android build --apk --target aarch64 --ci
       - name: Firmar
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}

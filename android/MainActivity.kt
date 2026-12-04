@@ -18,18 +18,40 @@ import org.json.JSONArray
 import java.io.File
 
 class MainActivity : TauriActivity() {
+  // El botón «Atrás» lo gestiona la app (ver onCreate), no la vista web.
+  override val handleBackNavigation: Boolean = false
+
   /** Foto o vídeo abierto desde otra app («Abrir con App Fotos»), copiado a la caché. */
   @Volatile var openedFile: String? = null
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     web = webView
+    // Sin zoom de toda la pantalla: pellizcar cambia el tamaño de las fotos (lo hace la app).
+    webView.settings.setSupportZoom(false)
+    webView.settings.builtInZoomControls = false
+    webView.settings.displayZoomControls = false
     webView.addJavascriptInterface(AppFotosBridge(this), "AppFotosAndroid")
   }
 
   override fun onCreate(savedInstanceState: android.os.Bundle?) {
     super.onCreate(savedInstanceState)
     fitSystemBars()
+    // «Atrás» vuelve a la pantalla anterior de la app; solo sale desde la principal.
+    onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        val w = web
+        if (w == null) { exitApp(); return }
+        w.evaluateJavascript("(window.appBack && window.appBack()) ? 1 : 0") { r ->
+          if (r != "1") exitApp()
+        }
+      }
+      private fun exitApp() {
+        isEnabled = false
+        onBackPressedDispatcher.onBackPressed()
+        isEnabled = true
+      }
+    })
     handleView(intent)
   }
 

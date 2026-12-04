@@ -314,8 +314,13 @@ function renderDrives() {
     b.classList.toggle("active", b.dataset.view === sel));
 }
 
-async function go(view) {
+async function go(view, back = false) {
   if (S.view.kind === "privada" && view.kind !== "privada") invoke("private_lock").catch(() => {});
+  if (!back) {
+    S.hist ??= [];
+    S.hist.push(S.view);
+    if (S.hist.length > 50) S.hist.shift();
+  }
   S.view = view;
   S.selected.clear();
   updateSelection();
@@ -1098,6 +1103,61 @@ function tile(p, i) {
 
 // ---------- visor ----------
 // ---------- ampliar la foto: pellizcar, doble toque/clic, rueda; deslizar para pasar ----------
+// ---------- botón «Atrás» del teléfono ----------
+// Android lo llama: devuelve true si la app ha vuelto atrás, false para salir.
+window.appBack = () => {
+  if (!$("confirm").hidden) { $("c-cancel").click(); return true; }
+  if (!$("editor").hidden) { $("e-cancel").click(); return true; }
+  if (!$("viewer").hidden) { closeViewer(); return true; }
+  if (S.selected.size) { clearSelection(); return true; }
+  if ($("search").value) { $("search").value = ""; applySearch(); return true; }
+  const prev = (S.hist || []).pop();
+  if (prev) { go(prev, true); return true; }
+  if (S.view.kind !== "fotos") { go({ kind: "fotos" }, true); return true; }
+  return false;
+};
+
+// ---------- pellizcar en la cuadrícula: fotos más grandes o más pequeñas ----------
+const gridZoom = (() => {
+  const root = document.documentElement;
+  const base = () => parseFloat(getComputedStyle(root).getPropertyValue("--row")) || 150;
+  const MIN = 56, MAX = 420;
+  const set = (px, save) => {
+    px = Math.round(Math.min(MAX, Math.max(MIN, px)));
+    root.style.setProperty("--row", `${px}px`);
+    if (save) { try { localStorage.setItem("tamFotos", String(px)); } catch {} }
+  };
+  try { const v = Number(localStorage.getItem("tamFotos")); if (v) set(v, false); } catch {}
+  const main = $("main");
+  let start = 0, startRow = 0;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  main.addEventListener("touchstart", (e) => {
+    if (e.touches.length === 2) { start = dist(e.touches); startRow = base(); }
+  }, { passive: true });
+  main.addEventListener("touchmove", (e) => {
+    if (e.touches.length !== 2 || !start) return;
+    e.preventDefault();
+    set(startRow * (dist(e.touches) / start), false);
+  }, { passive: false });
+  main.addEventListener("touchend", (e) => {
+    if (start && e.touches.length < 2) { start = 0; set(base(), true); }
+  });
+  // PC: Ctrl + rueda (o pellizcar en el panel táctil del portátil).
+  main.addEventListener("wheel", (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    set(base() * Math.exp(-e.deltaY * 0.004), true);
+  }, { passive: false });
+  // Evita el zoom de toda la página con Ctrl + / Ctrl - en el PC.
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || !$("viewer").hidden) return;
+    if (e.key === "+" || e.key === "=") { e.preventDefault(); set(base() * 1.2, true); }
+    else if (e.key === "-") { e.preventDefault(); set(base() / 1.2, true); }
+    else if (e.key === "0") { e.preventDefault(); root.style.removeProperty("--row"); try { localStorage.removeItem("tamFotos"); } catch {} }
+  });
+  return { set };
+})();
+
 const zoom = (() => {
   let w = null, s = 1, tx = 0, ty = 0;
   const ptrs = new Map();

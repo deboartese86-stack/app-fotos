@@ -239,6 +239,17 @@ fn review(state: State<AppState>) -> CmdResult<Review> {
     })
 }
 
+/// Ráfagas de fotos casi iguales (la más nítida primero).
+#[tauri::command]
+fn similar(state: State<AppState>) -> CmdResult<Vec<Vec<i64>>> {
+    state.catalog.lock().unwrap().similar_groups(90, 10).map_err(err)
+}
+
+#[tauri::command]
+fn similar_ok(state: State<AppState>, photo_ids: Vec<i64>) -> CmdResult<()> {
+    state.catalog.lock().unwrap().mark_similar_ok(&photo_ids).map_err(err)
+}
+
 #[tauri::command]
 fn mark_review_ok(state: State<AppState>, photo_id: i64) -> CmdResult<()> {
     state.catalog.lock().unwrap().mark_review_ok(photo_id, true).map_err(err)
@@ -925,6 +936,17 @@ fn content_start(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
                     let _ = app.emit("content-progress", ContentStatus { done, total, running: true });
                 }
             }
+            // Huellas para encontrar fotos parecidas.
+            loop {
+                let batch = cat.photos_without_dhash(64).map_err(err)?;
+                if batch.is_empty() {
+                    break;
+                }
+                for (id, thumb) in batch {
+                    let h = image::open(&thumb).map(|i| fotos_core::thumbs::dhash(&i)).unwrap_or(0);
+                    cat.set_dhash(id, h).map_err(err)?;
+                }
+            }
             Ok(())
         };
         let r = work();
@@ -1327,6 +1349,8 @@ pub fn run() {
             person_merge,
             person_remove_photo,
             content_search,
+            similar,
+            similar_ok,
             overview,
             timeline,
             locations,

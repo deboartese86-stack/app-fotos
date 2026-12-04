@@ -11,6 +11,13 @@ function setLang(l) {
 }
 
 const IT = {
+  "Ráfagas de fotos casi iguales hechas en pocos segundos. La primera de cada grupo es la más nítida. Nada se borra solo: tú eliges.": "Raffiche di foto quasi uguali scattate in pochi secondi. La prima di ogni gruppo è la più nitida. Niente si cancella da solo: scegli tu.",
+  "No hay fotos parecidas. Si acabas de añadir fotos, la app aún puede estar mirándolas.": "Non ci sono foto simili. Se hai appena aggiunto delle foto, l'app potrebbe ancora controllarle.",
+  "La más nítida": "La più nitida",
+  "Seleccionar todas menos la primera": "Seleziona tutte tranne la prima",
+  "Están bien": "Vanno bene",
+  "Seleccionadas. Revisa y pulsa «Eliminar» arriba si quieres quitarlas.": "Selezionate. Controlla e premi «Elimina» in alto se vuoi toglierle.",
+  "Quitadas de la lista. Las fotos no se han tocado.": "Tolte dalla lista. Le foto non sono state toccate.",
   "Sin nombre": "Senza nome",
   "Desactivar": "Disattiva",
   "Activar": "Attiva",
@@ -302,7 +309,7 @@ const IT = {
   "Recortar y mejorar · se guarda como copia": "Ritaglia e migliora · si salva come copia",
   "Renombrar": "Rinomina",
   "Renombrar álbum": "Rinomina album",
-  "Repetidas, borrosas, capturas y vídeos grandes": "Ripetute, sfocate, screenshot e video grandi",
+  "Repetidas, parecidas, borrosas, capturas y vídeos grandes": "Ripetute, simili, sfocate, screenshot e video grandi",
   "Repite el PIN": "Ripeti il PIN",
   "Restaurada en su carpeta original.": "Ripristinata nella sua cartella originale.",
   "Restaurar": "Ripristina",
@@ -438,6 +445,10 @@ const IT = {
 
 // Textos con números o nombres dentro.
 const IT_RE = [
+  [/^Parecidas \((\d+)\)$/, "Simili ($1)"],
+  [/^(\d+) fotos parecidas$/, "$1 foto simili"],
+  [/^Esta semana hace 1 año$/, "Questa settimana, 1 anno fa"],
+  [/^Esta semana hace (\d+) años$/, "Questa settimana, $1 anni fa"],
   [/^Buscando caras… Llevo ([\d.,]+) de ([\d.,]+) fotos\. Puedes seguir usando la app; las personas irán apareciendo\.$/, "Sto cercando i volti… Sono a $1 di $2 foto. Puoi continuare a usare l'app; le persone compariranno man mano."],
   [/^(\d+) fotos?$/, "$1 foto"],
   [/^(\d+) seleccionadas$/, "$1 selezionate"],
@@ -512,7 +523,7 @@ const IT_RE = [
   [/^(\d+) vídeos de más de 100 MB$/, "$1 video di oltre 100 MB"],
   [/^(\d+) fotos esperando a borrarse$/, "$1 foto in attesa di essere cancellate"],
   [/^(\d+) fotos · se borran solas a los 30 días$/, "$1 foto · si cancellano da sole dopo 30 giorni"],
-  [/^Repetidas, borrosas, capturas y vídeos grandes · (.+)$/, "Ripetute, sfocate, screenshot e video grandi · $1"],
+  [/^Repetidas, parecidas, borrosas, capturas y vídeos grandes · (.+)$/, "Ripetute, simili, sfocate, screenshot e video grandi · $1"],
   [/^Espacio \((.+)\)$/, "Spazio ($1)"],
   [/^(Duplicadas|Borrosas|Capturas de pantalla|Vídeos grandes|Documentos|Ya en el ordenador) \((.+)\)$/, (m, a, n) => `${IT[a]} (${n})`],
   [/^(.+) · (.+) libres$/, "$1 · $2 liberi"],

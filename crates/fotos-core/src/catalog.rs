@@ -1254,6 +1254,77 @@ impl Catalog {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    // ---------- fotos parecidas ----------
+
+    /// Fotos con miniatura a las que aún no se ha calculado la «huella» visual.
+    pub fn photos_without_dhash(&self, limit: usize) -> Result<Vec<(i64, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, thumb FROM photos WHERE kind = 'image' AND thumb IS NOT NULL AND dhash IS NULL ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn set_dhash(&self, id: i64, h: i64) -> Result<()> {
+        self.conn.execute("UPDATE photos SET dhash = ?2 WHERE id = ?1", params![id, h])?;
+        Ok(())
+    }
+
+    /// Grupos de fotos casi iguales (ráfagas): hechas con menos de `max_gap`
+    /// segundos de diferencia y con huellas parecidas. Cada grupo va con la foto
+    /// más nítida primero.
+    pub fn similar_groups(&self, max_gap: i64, max_dist: u32) -> Result<Vec<Vec<i64>>> {
+        let mut st = self.conn.prepare(
+            "SELECT p.id, COALESCE(p.user_taken_at, p.taken_at), p.dhash, COALESCE(p.sharpness, 0)
+             FROM photos p
+             WHERE p.kind = 'image' AND p.dhash IS NOT NULL AND p.private = 0 AND p.similar_ok = 0
+               AND EXISTS (SELECT 1 FROM files f WHERE f.photo_id = p.id AND f.status = 'ok')
+               AND COALESCE(p.user_taken_at, p.taken_at) IS NOT NULL
+             ORDER BY COALESCE(p.user_taken_at, p.taken_at), p.id",
+        )?;
+        let rows: Vec<(i64, i64, i64, f64)> = st
+            .query_map([], |r| {
+                let d: String = r.get(1)?;
+                let t = chrono::NaiveDateTime::parse_from_str(&d, "%Y-%m-%dT%H:%M:%S").map(|x| x.and_utc().timestamp()).unwrap_or(i64::MIN / 2);
+                Ok((r.get(0)?, t, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut groups: Vec<Vec<(i64, f64)>> = Vec::new();
+        let mut cur: Vec<(i64, i64, i64, f64)> = Vec::new();
+        let flush = |cur: &mut Vec<(i64, i64, i64, f64)>, groups: &mut Vec<Vec<(i64, f64)>>| {
+            if cur.len() >= 2 {
+                groups.push(cur.iter().map(|x| (x.0, x.3)).collect());
+            }
+            cur.clear();
+        };
+        for r in rows {
+            let joins = cur.last().is_some_and(|l| {
+                r.1 - l.1 <= max_gap && cur.iter().any(|c| ((c.2 ^ r.2) as u64).count_ones() <= max_dist)
+            });
+            if !joins {
+                flush(&mut cur, &mut groups);
+            }
+            cur.push(r);
+        }
+        flush(&mut cur, &mut groups);
+        Ok(groups
+            .into_iter()
+            .rev()
+            .map(|mut g| {
+                g.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                g.into_iter().map(|x| x.0).collect()
+            })
+            .collect())
+    }
+
+    /// «Están bien»: estas fotos dejan de salir como parecidas.
+    pub fn mark_similar_ok(&self, ids: &[i64]) -> Result<()> {
+        for id in ids {
+            self.conn.execute("UPDATE photos SET similar_ok = 1 WHERE id = ?1", [id])?;
+        }
+        Ok(())
+    }
+
     // ---------- caras ----------
 
     /// Fotos (no vídeos ni privadas) aún sin buscar caras: (id, ruta del original
@@ -1616,6 +1687,8 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("favorite", "INTEGER NOT NULL DEFAULT 0"),
         ("private", "INTEGER NOT NULL DEFAULT 0"),
         ("doc_score", "REAL"),
+        ("dhash", "INTEGER"),
+        ("similar_ok", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         if !cols.iter().any(|c| c == col) {
             conn.execute_batch(&format!("ALTER TABLE photos ADD COLUMN {col} {ty}"))?;

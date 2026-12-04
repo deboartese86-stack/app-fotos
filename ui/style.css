@@ -483,3 +483,4 @@ body, .viewer, .editor, .modal-back {
 .cards.persons { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); max-width: 1100px; }
 .section-head.wrap { flex-wrap: wrap; row-gap: 8px; }
 @media (max-width: 700px) { .cards.persons { grid-template-columns: repeat(3, 1fr); } }
+.similar-group { margin: 14px 0 22px; } .similar-group .sortbar { flex-wrap: wrap; gap: 8px; }

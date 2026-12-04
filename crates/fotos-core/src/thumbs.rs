@@ -150,3 +150,16 @@ mod doc_tests {
         assert!(l < DOC_THRESHOLD, "paisaje {l}");
     }
 }
+
+/// «Huella» visual de 64 bits (dHash): dos fotos casi iguales dan huellas con
+/// pocos bits distintos.
+pub fn dhash(img: &DynamicImage) -> i64 {
+    let g = img.resize_exact(9, 8, image::imageops::FilterType::Triangle).to_luma8();
+    let mut h: u64 = 0;
+    for y in 0..8 {
+        for x in 0..8 {
+            h = (h << 1) | (g.get_pixel(x, y)[0] > g.get_pixel(x + 1, y)[0]) as u64;
+        }
+    }
+    h as i64
+}

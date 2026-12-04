@@ -118,6 +118,14 @@ async function loadPhotos() {
     S.reviewTab ??= "espacio";
     S.sentIds = isMobile() ? await invoke("sent_photo_ids").catch(() => []) : [];
     if (S.reviewTab === "documentos") S.docIds = await invoke("documents").catch(() => []);
+    S.similar = await invoke("similar").catch(() => []);
+    if (S.reviewTab === "parecidas") {
+      const all = await invoke("timeline", { volumeId: null });
+      const byId = new Map(all.map((p) => [p.id, p]));
+      S.similarGroups = S.similar.map((g) => g.map((id) => byId.get(id)).filter(Boolean)).filter((g) => g.length > 1);
+      S.shown = S.similarGroups.flat();
+      return renderView();
+    }
     if (["capturas", "videos", "enpc", "documentos"].includes(S.reviewTab)) {
       const all = await invoke("timeline", { volumeId: null });
       const ids = new Set(S.reviewTab === "capturas" ? (S.space?.screenshots || []) : S.reviewTab === "enpc" ? S.sentIds
@@ -196,7 +204,11 @@ async function loadPhotos() {
   } else if (k === "carpetas-sel") {
     S.photos = await invoke("timeline_folders", { folders: S.view.folders });
   } else if (k === "recuerdo") {
-    S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => ymd(p.date) === S.view.day);
+    const { day, from, to } = S.view;
+    S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => {
+      const d = ymd(p.date);
+      return day ? d === day : d >= from && d <= to;
+    });
   } else if (k === "favoritas") {
     S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => p.favorite);
   } else {
@@ -403,7 +415,7 @@ function renderView() {
   if (S.view.kind === "fotos" && !$("search").value) {
     const mem = memories();
     if (mem.length) v.append(el("div", { class: "memories" }, ...mem.map((m) => el("button", {
-      class: "memory", onclick: () => go({ kind: "recuerdo", day: m.day, title: m.title }),
+      class: "memory", onclick: () => go({ kind: "recuerdo", day: m.day, from: m.from, to: m.to, title: m.title }),
     }, m.cover?.thumb ? el("img", { src: fileSrc(m.cover.thumb), alt: "", class: m.cover.rotation ? `rot${m.cover.rotation}` : false }) : null,
       el("span", {}, el("strong", {}, m.title), el("small", {}, `${m.count} foto${m.count > 1 ? "s" : ""}`))))));
   }
@@ -432,21 +444,31 @@ function renderView() {
   else renderByDate(v);
 }
 
-/// «Un día como hoy»: fotos de este mismo día en años anteriores.
+/// «Un día como hoy»: fotos de este mismo día en años anteriores. Si ese año no
+/// hay fotos justo hoy, las de esta semana (tres días antes y después).
 function memories() {
   const now = new Date();
-  const md = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const byDay = new Map();
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const byYear = new Map();
   for (const p of S.photos) {
     const d = ymd(p.date);
-    if (d.slice(5) !== md || Number(d.slice(0, 4)) >= now.getFullYear()) continue;
-    if (!byDay.has(d)) byDay.set(d, []);
-    byDay.get(d).push(p);
+    const y = Number(d.slice(0, 4));
+    if (!y || y >= now.getFullYear()) continue;
+    const same = new Date(y, now.getMonth(), now.getDate());
+    const from = iso(new Date(y, now.getMonth(), now.getDate() - 3));
+    const to = iso(new Date(y, now.getMonth(), now.getDate() + 3));
+    if (d < from || d > to) continue;
+    if (!byYear.has(y)) byYear.set(y, { day: iso(same), from, to, list: [] });
+    byYear.get(y).list.push(p);
   }
-  return [...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([day, list]) => {
-    const years = now.getFullYear() - Number(day.slice(0, 4));
-    return { day, count: list.length, cover: list.find((p) => p.thumb) || list[0],
-      title: `Hace ${years} año${years > 1 ? "s" : ""}` };
+  return [...byYear.entries()].sort((a, b) => b[0] - a[0]).map(([y, m]) => {
+    const years = now.getFullYear() - y;
+    const exact = m.list.filter((p) => ymd(p.date) === m.day);
+    const list = exact.length ? exact : m.list;
+    const ago = `hace ${years} año${years > 1 ? "s" : ""}`;
+    return exact.length
+      ? { day: m.day, count: list.length, cover: list.find((p) => p.thumb) || list[0], title: cap(ago) }
+      : { from: m.from, to: m.to, count: list.length, cover: list.find((p) => p.thumb) || list[0], title: `Esta semana ${ago}` };
   });
 }
 
@@ -850,6 +872,7 @@ function renderReview(v) {
     el("div", { class: "tabs" },
       tab("espacio", "Espacio", sp ? fmtSize(sp.duplicates_bytes + sp.blurry_bytes + sp.screenshots_bytes) : "–"),
       tab("duplicadas", "Duplicadas", R.duplicates.length),
+      tab("parecidas", "Parecidas", (S.similar || []).length),
       tab("borrosas", "Borrosas", R.blurry.length),
       tab("capturas", "Capturas de pantalla", sp ? sp.screenshots_count : 0),
       tab("videos", "Vídeos grandes", sp ? sp.big_videos.length : 0),
@@ -872,6 +895,28 @@ function renderReview(v) {
     const grid = el("div", { class: "grid" });
     S.shown.forEach((p, i) => grid.append(el("div", { class: "blur-item" }, tile(p, i), el("span", { class: "muted small" }, fmtSize(p.size)))));
     return v.append(grid);
+  }
+  if (S.reviewTab === "parecidas") {
+    const G = S.similarGroups || [];
+    v.append(el("p", { class: "hint" }, "Ráfagas de fotos casi iguales hechas en pocos segundos. La primera de cada grupo es la más nítida. Nada se borra solo: tú eliges."));
+    if (!G.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "No hay fotos parecidas. Si acabas de añadir fotos, la app aún puede estar mirándolas."));
+    v.classList.add("selecting");
+    let i = 0;
+    for (const g of G) {
+      const rest = g.slice(1).map((p) => p.id);
+      const grid = el("div", { class: "grid" }, g.map((p, k) => {
+        const t = tile(p, i++);
+        return k === 0 ? el("div", { class: "blur-item" }, t, el("span", { class: "muted small" }, "La más nítida")) : t;
+      }));
+      v.append(el("div", { class: "similar-group" },
+        el("div", { class: "sortbar" },
+          el("strong", {}, `${g.length} fotos parecidas`), el("span", { class: "muted" }, g[0].date ? cap(fmtDay.format(parseDate(g[0].date))) : ""),
+          el("span", { class: "grow" }),
+          el("button", { class: "btn small", onclick: () => { rest.forEach((id) => S.selected.add(id)); updateSelection(); toast("Seleccionadas. Revisa y pulsa «Eliminar» arriba si quieres quitarlas."); } }, "Seleccionar todas menos la primera"),
+          el("button", { class: "btn small ghost", onclick: () => safe(async () => { await invoke("similar_ok", { photoIds: g.map((p) => p.id) }); await loadPhotos(); toast("Quitadas de la lista. Las fotos no se han tocado."); }) }, "Están bien")),
+        grid));
+    }
+    return;
   }
   if (S.reviewTab === "duplicadas") {
     if (!R.duplicates.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "No hay fotos repetidas."));
@@ -1711,7 +1756,7 @@ function renderTools(v) {
     el("span", { class: "grow" }, el("strong", {}, title), el("span", { class: "muted" }, text)), extra || null);
   const T = [
     card("M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z",
-      "Revisar y liberar espacio", sp ? `Repetidas, borrosas, capturas y vídeos grandes · ${fmtSize(sp.duplicates_bytes + sp.blurry_bytes + sp.screenshots_bytes)}` : "Repetidas, borrosas, capturas y vídeos grandes",
+      "Revisar y liberar espacio", sp ? `Repetidas, parecidas, borrosas, capturas y vídeos grandes · ${fmtSize(sp.duplicates_bytes + sp.blurry_bytes + sp.screenshots_bytes)}` : "Repetidas, parecidas, borrosas, capturas y vídeos grandes",
       () => go({ kind: "revisar" })),
     card("M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z",
       "Copia de seguridad", isMobile() ? "Copia tus fotos a la tarjeta SD; solo lo nuevo" : "Copia tus fotos a un pendrive o disco; solo lo nuevo", () => safe(backupFlow)),

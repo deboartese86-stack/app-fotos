@@ -98,6 +98,7 @@ pub fn scan(
 
     // 2. Procesar en lotes para que el catálogo se guarde a menudo.
     catalog.begin()?;
+    let mut batch_start = std::time::Instant::now();
     for (i, (path, kind)) in candidates.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
@@ -110,9 +111,13 @@ pub fn scan(
 
         process_file(catalog, volume_id, path, &rel, *kind, opts, gen, &mut report)?;
 
-        if i % 200 == 199 {
+        // Guardar a menudo (cada 25 archivos o cada segundo) para no tener el
+        // catálogo reservado mucho rato mientras se crean miniaturas de vídeo:
+        // así el resto de la app (borrar, favoritas, caras…) puede escribir.
+        if i % 25 == 24 || batch_start.elapsed() >= std::time::Duration::from_secs(1) {
             catalog.commit()?;
             catalog.begin()?;
+            batch_start = std::time::Instant::now();
         }
     }
     catalog.commit()?;

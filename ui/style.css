@@ -337,11 +337,12 @@ body.mobile .nav.mobile-only { display: flex !important; }
 
 /* ---------- teléfono ---------- */
 @media (max-width: 700px) {
-  body { grid-template: "top" 56px "main" 1fr "side" 64px / 1fr; }
+  body { grid-template: "top" 56px "main" 1fr "side" 64px / minmax(0, 1fr); }
   .topbar { gap: 10px; padding: 0 10px; }
   .brand span { display: none; }
   .brand { width: auto; }
-  .search { height: 40px; padding: 0 10px; }
+  .search { height: 40px; padding: 0 10px; min-width: 0; }
+  .search input { min-width: 0; width: 100%; }
   #btn-add .lbl { display: none; }
   #btn-add { font-size: 0; padding: 0 10px; }
   .sidebar {
@@ -472,3 +473,13 @@ body, .viewer, .editor, .modal-back {
   .cards .card-title { font-size: 13px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cards .card-sub { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+
+/* Personas */
+.cards.persons .cover.round { border-radius: 50%; }
+.person-card { text-align: center; }
+.person-card .card-sub { justify-content: center; }
+.person-head { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; }
+.choice-img { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; flex: none; }
+.cards.persons { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); max-width: 1100px; }
+.section-head.wrap { flex-wrap: wrap; row-gap: 8px; }
+@media (max-width: 700px) { .cards.persons { grid-template-columns: repeat(3, 1fr); } }

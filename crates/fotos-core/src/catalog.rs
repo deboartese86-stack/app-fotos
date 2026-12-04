@@ -19,6 +19,15 @@ use crate::metadata::{MediaKind, PhotoMeta};
 use crate::volume::VolumeInfo;
 use crate::Result;
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PersonRow {
+    pub id: i64,
+    pub name: Option<String>,
+    pub hidden: bool,
+    pub cover_face: i64,
+    pub photo_ids: Vec<i64>,
+}
+
 pub struct Catalog {
     conn: Connection,
 }
@@ -241,6 +250,23 @@ CREATE TABLE IF NOT EXISTS content_done (
     photo_id INTEGER PRIMARY KEY       -- fotos ya analizadas
 );
 
+CREATE TABLE IF NOT EXISTS persons (
+    id     INTEGER PRIMARY KEY,
+    name   TEXT,
+    hidden INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS faces (
+    id        INTEGER PRIMARY KEY,
+    photo_id  INTEGER NOT NULL,
+    x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+    score     REAL NOT NULL,
+    emb       BLOB NOT NULL,
+    person_id INTEGER,
+    excluded  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS faces_photo ON faces (photo_id);
+CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
+CREATE TABLE IF NOT EXISTS faces_done (photo_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS sent_pc (
     hash    TEXT PRIMARY KEY,          -- fotos ya guardadas en el ordenador
     at      TEXT NOT NULL DEFAULT (datetime('now'))
@@ -1226,6 +1252,145 @@ impl Catalog {
         ))?;
         let rows = st.query_map([min_score as f64], |r| r.get(0))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    // ---------- caras ----------
+
+    /// Fotos (no vídeos ni privadas) aún sin buscar caras: (id, ruta del original
+    /// si su unidad está conectada, miniatura).
+    pub fn photos_without_faces(&self, limit: usize) -> Result<Vec<(i64, Option<String>, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT p.id, p.thumb,
+                    (SELECT v.mount_root || char(1) || f.rel_path FROM files f JOIN volumes v ON v.id = f.volume_id
+                      WHERE f.photo_id = p.id AND f.status = 'ok' AND v.connected = 1 LIMIT 1)
+             FROM photos p WHERE p.kind = 'image' AND p.thumb IS NOT NULL AND p.private = 0
+             AND p.id NOT IN (SELECT photo_id FROM faces_done) ORDER BY p.id DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit as i64], |r| {
+            let loc: Option<String> = r.get(2)?;
+            let path = loc.and_then(|l| {
+                let (root, rel) = l.split_once('\u{1}')?;
+                Some(crate::paths::from_rel(Path::new(root), rel).to_string_lossy().into_owned())
+            });
+            Ok((r.get(0)?, path, r.get(1)?))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Guarda las caras de una foto y la marca como mirada. Devuelve el id de cada cara.
+    pub fn add_faces(&self, photo_id: i64, faces: &[([f32; 4], f32, Vec<f32>)]) -> Result<Vec<i64>> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM faces WHERE photo_id = ?1", [photo_id])?;
+        let mut ids = Vec::new();
+        for (b, score, emb) in faces {
+            tx.execute(
+                "INSERT INTO faces (photo_id, x, y, w, h, score, emb) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![photo_id, b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64, *score as f64, crate::faces::to_blob(emb)],
+            )?;
+            ids.push(tx.last_insert_rowid());
+        }
+        tx.execute("INSERT OR IGNORE INTO faces_done (photo_id) VALUES (?1)", [photo_id])?;
+        tx.commit()?;
+        Ok(ids)
+    }
+
+    /// (fotos miradas, total de fotos que se pueden mirar)
+    pub fn faces_progress(&self) -> Result<(i64, i64)> {
+        Ok(self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM faces_done d JOIN photos p ON p.id = d.photo_id),
+                    (SELECT COUNT(*) FROM photos WHERE kind = 'image' AND thumb IS NOT NULL AND private = 0)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    /// Caras ya asignadas a una persona: (persona, números de la cara).
+    pub fn assigned_faces(&self) -> Result<Vec<(i64, Vec<f32>)>> {
+        let mut st = self.conn.prepare("SELECT person_id, emb FROM faces WHERE person_id IS NOT NULL AND excluded = 0")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, crate::faces::from_blob(&r.get::<_, Vec<u8>>(1)?))))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn new_person(&self) -> Result<i64> {
+        self.conn.execute("INSERT INTO persons (name) VALUES (NULL)", [])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn set_face_person(&self, face_id: i64, person_id: i64) -> Result<()> {
+        self.conn.execute("UPDATE faces SET person_id = ?2 WHERE id = ?1", params![face_id, person_id])?;
+        Ok(())
+    }
+
+    /// Personas con su nombre, si están ocultas, la cara de portada y sus fotos.
+    pub fn persons(&self) -> Result<Vec<PersonRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT pe.id, pe.name, pe.hidden, f.id, f.photo_id, f.score * f.w * f.h
+             FROM persons pe JOIN faces f ON f.person_id = pe.id AND f.excluded = 0
+             JOIN photos p ON p.id = f.photo_id AND p.private = 0
+             ORDER BY pe.id",
+        )?;
+        let mut out: Vec<PersonRow> = Vec::new();
+        let mut best: Vec<f64> = Vec::new();
+        let rows = st.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, bool>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, f64>(5)?))
+        })?;
+        for row in rows {
+            let (id, name, hidden, face, photo, quality) = row?;
+            if out.last().map(|p| p.id) != Some(id) {
+                out.push(PersonRow { id, name, hidden, cover_face: face, photo_ids: Vec::new() });
+                best.push(-1.0);
+            }
+            let i = out.len() - 1;
+            if quality > best[i] {
+                best[i] = quality;
+                out[i].cover_face = face;
+            }
+            if !out[i].photo_ids.contains(&photo) {
+                out[i].photo_ids.push(photo);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn rename_person(&self, id: i64, name: Option<&str>) -> Result<()> {
+        self.conn.execute("UPDATE persons SET name = ?2 WHERE id = ?1", params![id, name])?;
+        Ok(())
+    }
+
+    pub fn hide_person(&self, id: i64, hidden: bool) -> Result<()> {
+        self.conn.execute("UPDATE persons SET hidden = ?2 WHERE id = ?1", params![id, hidden])?;
+        Ok(())
+    }
+
+    /// «Es la misma persona»: junta `from` dentro de `into`.
+    pub fn merge_persons(&self, into: i64, from: i64) -> Result<()> {
+        if into == from {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("UPDATE faces SET person_id = ?1 WHERE person_id = ?2", params![into, from])?;
+        tx.execute(
+            "UPDATE persons SET name = COALESCE(name, (SELECT name FROM persons WHERE id = ?2)) WHERE id = ?1",
+            params![into, from],
+        )?;
+        tx.execute("DELETE FROM persons WHERE id = ?1", [from])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// «No es esta persona»: la foto deja de salir en esa persona y no vuelve a entrar.
+    pub fn remove_photo_from_person(&self, person_id: i64, photo_id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE faces SET excluded = 1 WHERE person_id = ?1 AND photo_id = ?2",
+            params![person_id, photo_id],
+        )?;
+        Ok(())
+    }
+
+    /// Borra todo lo de caras (al desactivar la función).
+    pub fn clear_faces(&self) -> Result<()> {
+        self.conn.execute_batch("DELETE FROM faces; DELETE FROM faces_done; DELETE FROM persons;")?;
+        Ok(())
     }
 
     // ---------- enviadas al ordenador ----------

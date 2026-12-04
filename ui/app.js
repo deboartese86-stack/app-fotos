@@ -134,6 +134,7 @@ async function loadPhotos() {
     S.photos = []; S.shown = [];
     S.priv = await invoke("private_status").catch(() => null);
     S.space = await invoke("space").catch(() => null);
+    S.facesOn = (await invoke("faces_status").catch(() => null))?.enabled;
     return renderView();
   }
   if (k === "albumes" || k === "mialbum") {
@@ -170,7 +171,17 @@ async function loadPhotos() {
     S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => S.view.ids.includes(p.id));
     return applySearch();
   }
-  if (k === "lugares" || k === "carpetas" || k === "personas") {
+  if (k === "personas" || k === "persona") {
+    S.faces = await invoke("faces_status").catch(() => null);
+    S.persons = S.faces?.enabled ? await invoke("persons").catch(() => []) : [];
+    if (k === "personas") { S.photos = []; S.shown = []; return renderView(); }
+    const per = S.persons.find((x) => x.id === S.view.id);
+    if (!per) return go({ kind: "personas" });
+    const ids = new Set(per.photo_ids);
+    S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => ids.has(p.id));
+    return applySearch();
+  }
+  if (k === "lugares" || k === "carpetas") {
     if (k === "carpetas") S.folders = await invoke("folders");
     S.photos = [];
     S.shown = [];
@@ -199,6 +210,13 @@ const CONCEPT_LABELS = {"perro":[151,152,153,154,155,156,157,158,159,160,161,162
 const CONCEPT_WORDS = {"perro":"perro","perros":"perro","perrito":"perro","perritos":"perro","cane":"perro","cani":"perro","cagnolino":"perro","dog":"perro","gato":"gato","gatos":"gato","gatito":"gato","gatitos":"gato","gatto":"gato","gatti":"gato","gattino":"gato","cat":"gato","pajaro":"pajaro","pajaros":"pajaro","ave":"pajaro","aves":"pajaro","uccello":"pajaro","uccelli":"pajaro","playa":"playa","playas":"playa","spiaggia":"playa","spiagge":"playa","arena":"playa","sabbia":"playa","mar":"mar","mare":"mar","costa":"mar","montana":"montana","montanas":"montana","montagna":"montana","montagne":"montana","monte":"montana","volcan":"montana","vulcano":"montana","valle":"montana","lago":"lago","laghi":"lago","lagos":"lago","nieve":"nieve","neve":"nieve","esqui":"nieve","sci":"nieve","coche":"coche","coches":"coche","auto":"coche","automobile":"coche","macchina":"coche","carro":"coche","camper":"camper","autocaravana":"camper","caravana":"camper","furgoneta":"camper","furgon":"camper","furgone":"camper","van":"camper","roulotte":"camper","tienda":"tienda","campana":"tienda","camping":"tienda","campeggio":"tienda","tenda":"tienda","moto":"moto","motos":"moto","motocicleta":"moto","scooter":"moto","vespa":"moto","motorino":"moto","bici":"bicicleta","bicicleta":"bicicleta","bicicletas":"bicicleta","bicicletta":"bicicleta","barco":"barco","barcos":"barco","barca":"barco","barche":"barco","nave":"barco","navi":"barco","velero":"barco","lancha":"barco","avion":"avion","aviones":"avion","aereo":"avion","aerei":"avion","tren":"tren","trenes":"tren","treno":"tren","treni":"tren","comida":"comida","comidas":"comida","plato":"comida","platos":"comida","cibo":"comida","piatto":"comida","piatti":"comida","pizza":"pizza","pizzas":"pizza","helado":"helado","helados":"helado","gelato":"helado","gelati":"helado","vino":"vino","vinos":"vino","vini":"vino","cafe":"cafe","caffe":"cafe","taza":"cafe","tazza":"cafe","flor":"flor","flores":"flor","fiore":"flor","fiori":"flor","caballo":"caballo","caballos":"caballo","cavallo":"caballo","cavalli":"caballo","vaca":"vaca","vacas":"vaca","mucca":"vaca","mucche":"vaca","toro":"vaca","pez":"pez","peces":"pez","pescado":"pez","pesce":"pez","pesci":"pez","mariposa":"mariposa","mariposas":"mariposa","farfalla":"mariposa","farfalle":"mariposa","ordenador":"ordenador","computadora":"ordenador","portatil":"ordenador","computer":"ordenador","telefono":"telefono","movil":"telefono","celular":"telefono","cellulare":"telefono","castillo":"castillo","castillos":"castillo","castello":"castillo","castelli":"castillo","palacio":"castillo","palazzo":"castillo","iglesia":"iglesia","iglesias":"iglesia","chiesa":"iglesia","chiese":"iglesia","puente":"puente","puentes":"puente","ponte":"puente","ponti":"puente","pato":"pato","patos":"pato","anatra":"pato","anatre":"pato","oca":"pato","ganso":"pato","cisne":"pato","cigno":"pato","gallina":"gallina","gallinas":"gallina","gallo":"gallina","pollo":"gallina","galline":"gallina","pinguino":"pinguino","pinguini":"pinguino","pinguinos":"pinguino","loro":"loro","loros":"loro","pappagallo":"loro","pappagalli":"loro","cotorra":"loro","lobo":"lobo","lobos":"lobo","lupo":"lobo","lupi":"lobo","zorro":"zorro","zorros":"zorro","volpe":"zorro","volpi":"zorro","leon":"leon","leones":"leon","leone":"leon","leoni":"leon","tigre":"tigre","tigres":"tigre","tigri":"tigre","oso":"oso","osos":"oso","orso":"oso","orsi":"oso","abeja":"abeja","abejas":"abeja","ape":"abeja","api":"abeja","mariquita":"mariquita","mariquitas":"mariquita","coccinella":"mariquita","coccinelle":"mariquita","conejo":"conejo","conejos":"conejo","liebre":"conejo","coniglio":"conejo","conigli":"conejo","lepre":"conejo","hamster":"hamster","criceto":"hamster","erizo":"erizo","erizos":"erizo","riccio":"erizo","ricci":"erizo","istrice":"erizo","ardilla":"ardilla","ardillas":"ardilla","scoiattolo":"ardilla","scoiattoli":"ardilla","cebra":"cebra","cebras":"cebra","zebra":"cebra","zebre":"cebra","cerdo":"cerdo","cerdos":"cerdo","chancho":"cerdo","maiale":"cerdo","maiali":"cerdo","oveja":"oveja","ovejas":"oveja","carnero":"oveja","pecora":"oveja","pecore":"oveja","mono":"mono","monos":"mono","simio":"mono","scimmia":"mono","scimmie":"mono","gorila":"mono","gorilla":"mono","elefante":"elefante","elefantes":"elefante","elefanti":"elefante","tortuga":"tortuga","tortugas":"tortuga","tartaruga":"tortuga","tartarughe":"tortuga","serpiente":"serpiente","serpientes":"serpiente","culebra":"serpiente","serpente":"serpiente","serpenti":"serpiente","rana":"rana","ranas":"rana","sapo":"rana","rane":"rana","arana":"arana","aranas":"arana","ragno":"arana","ragni":"arana","tiburon":"tiburon","tiburones":"tiburon","squalo":"tiburon","squali":"tiburon","medusa":"medusa","medusas":"medusa","meduse":"medusa","paraguas":"paraguas","sombrilla":"paraguas","ombrello":"paraguas","ombrelli":"paraguas","ombrellone":"paraguas","guitarra":"guitarra","guitarras":"guitarra","chitarra":"guitarra","chitarre":"guitarra","piano":"piano","pianos":"piano","pianoforte":"piano","acordeon":"acordeon","fisarmonica":"acordeon","sofa":"sofa","sofas":"sofa","divan":"sofa","divano":"sofa","silla":"silla","sillas":"silla","sedia":"silla","sedie":"silla","mecedora":"silla","mesa":"mesa","mesas":"mesa","tavolo":"mesa","tavola":"mesa","reloj":"reloj","relojes":"reloj","orologio":"reloj","orologi":"reloj","gafas":"gafas","lentes":"gafas","anteojos":"gafas","occhiali":"gafas","sombrero":"sombrero","sombreros":"sombrero","cappello":"sombrero","cappelli":"sombrero","zapato":"zapatos","zapatos":"zapatos","zapatillas":"zapatos","bota":"zapatos","botas":"zapatos","sandalia":"zapatos","sandalias":"zapatos","scarpa":"zapatos","scarpe":"zapatos","stivali":"zapatos","sandali":"zapatos","mochila":"mochila","mochilas":"mochila","zaino":"mochila","zaini":"mochila","bolso":"bolso","bolsos":"bolso","cartera":"bolso","borsa":"bolso","borse":"bolso","borsetta":"bolso","bikini":"bikini","biquini":"bikini","banador":"bikini","costume":"bikini","peluche":"peluche","peluches":"peluche","osito":"peluche","orsacchiotto":"peluche","globo":"globo","globos":"globo","palloncino":"globo","palloncini":"globo","vela":"vela","velas":"vela","candela":"vela","candele":"vela","camara":"camara","fotocamera":"camara","macchinetta":"camara","polaroid":"camara","television":"television","tele":"television","televisor":"television","televisione":"television","tv":"television","libro":"libro","libros":"libro","libri":"libro","pelota":"pelota","pelotas":"pelota","balon":"pelota","futbol":"pelota","baloncesto":"pelota","tenis":"pelota","palla":"pelota","palloni":"pelota","pallone":"pelota","calcio":"pelota","basket":"pelota","bandera":"bandera","banderas":"bandera","bandiera":"bandera","bandiere":"bandera","faro":"faro","faros":"faro","fari":"faro","fuente":"fuente","fuentes":"fuente","fontana":"fuente","fontane":"fuente","acantilado":"acantilado","acantilados":"acantilado","scogliera":"acantilado","rupe":"acantilado","autobus":"autobus","bus":"autobus","colectivo":"autobus","pullman":"autobus","camion":"camion","camiones":"camion","camioneta":"camion","bomberos":"camion","tractor":"tractor","tractores":"tractor","trattore":"tractor","trattori":"tractor","hamburguesa":"hamburguesa","hamburguesas":"hamburguesa","hamburger":"hamburguesa","hotdog":"perritocaliente","panino":"perritocaliente","wurstel":"perritocaliente","fruta":"fruta","frutas":"fruta","frutta":"fruta","manzana":"manzana","manzanas":"manzana","mela":"manzana","mele":"manzana","fresa":"fresa","fresas":"fresa","frutilla":"fresa","fragola":"fresa","fragole":"fresa","naranja":"naranja","naranjas":"naranja","arancia":"naranja","arance":"naranja","limon":"limon","limones":"limon","limone":"limon","limoni":"limon","platano":"platano","platanos":"platano","banana":"platano","bananas":"platano","banane":"platano","pina":"pina","ananas":"pina","verdura":"verdura","verduras":"verdura","hortalizas":"verdura","verdure":"verdura","ortaggi":"verdura","seta":"seta","setas":"seta","hongo":"seta","hongos":"seta","champinon":"seta","fungo":"seta","funghi":"seta","pan":"pan","panes":"pan","baguette":"pan","pane":"pan","pasta":"pasta","espagueti":"pasta","spaghetti":"pasta","carbonara":"pasta","sopa":"sopa","caldo":"sopa","zuppa":"sopa","minestra":"sopa","brodo":"sopa","postre":"postre","postres":"postre","dulce":"postre","dulces":"postre","dolce":"postre","dolci":"postre","tarta":"postre","pastel":"postre","cerveza":"cerveza","cervezas":"cerveza","birra":"cerveza","birre":"cerveza","panaderia":"panaderia","pasteleria":"panaderia","panetteria":"panaderia","pasticceria":"panaderia","restaurante":"restaurante","restaurantes":"restaurante","ristorante":"restaurante","ristoranti":"restaurante","trattoria":"restaurante","cine":"cine","cinema":"cine","paisaje":"paisaje","paisajes":"paisaje","naturaleza":"paisaje","panorama":"paisaje","vista":"paisaje","vistas":"paisaje","paesaggio":"paisaje","paesaggi":"paisaje","natura":"paisaje","animal":"animal","animales":"animal","animale":"animal","animali":"animal","mascota":"animal","mascotas":"animal","bicho":"animal","vehiculo":"vehiculo","vehiculos":"vehiculo","veicolo":"vehiculo","veicoli":"vehiculo","transporte":"vehiculo","trasporto":"vehiculo","comer":"comida","cena":"comida","almuerzo":"comida","desayuno":"comida","pranzo":"comida","colazione":"comida","mangiare":"comida","bicis":"bicicleta","biciclette":"bicicleta","ciclismo":"bicicleta","bosque":"paisaje","bosques":"paisaje","arbol":"paisaje","arboles":"paisaje","selva":"paisaje","campo":"paisaje","prado":"paisaje","pradera":"paisaje","sendero":"paisaje","excursion":"paisaje","senderismo":"paisaje","bosco":"paisaje","boschi":"paisaje","albero":"paisaje","alberi":"paisaje","foresta":"paisaje","prato":"paisaje","sentiero":"paisaje","escursione":"paisaje","trekking":"paisaje"};
 
 listen("content-progress", (e) => { S.content = e.payload; });
+listen("faces-progress", (e) => {
+  S.faces = e.payload;
+  if (S.view.kind !== "personas") return;
+  const now = Date.now();
+  if (now - (S.facesRefresh || 0) > 8000) { S.facesRefresh = now; loadPhotos(); }  // como mucho cada 8 s
+});
+listen("faces-done", () => { if (S.view.kind === "personas") loadPhotos(); });
 listen("content-done", async () => { S.content = await invoke("content_status").catch(() => S.content); if (S.contentWords?.length) applySearch(); });
 invoke("content_status").then((c) => { S.content = c; }).catch(() => {});
 
@@ -276,7 +294,7 @@ function renderDrives() {
         el("span", { class: "sub" }, v.connected ? `${v.photo_count} fotos · ${v.mount_root}` : "Unidad desconectada")),
     ));
   }
-  const TOOL_VIEWS = ["herramientas", "revisar", "privada", "papelera", "personas"];
+  const TOOL_VIEWS = ["herramientas", "revisar", "privada", "papelera", "personas", "persona"];
   const sel = TOOL_VIEWS.includes(S.view.kind) ? "herramientas"
     : S.view.kind === "mialbum" ? "albumes" : S.view.kind === "carpetas-sel" ? "carpetas"
     : ["album", "mapa-sel"].includes(S.view.kind) ? "lugares" : S.view.kind === "recuerdo" ? "fotos" : S.view.kind;
@@ -303,8 +321,19 @@ function renderView() {
   if (S.view.kind === "lugares") return renderAlbums(v);
   if (S.view.kind === "album") return renderAlbum(v);
   if (S.view.kind === "carpetas") return renderFolders(v);
-  if (S.view.kind === "personas") return v.append(soon("Personas", "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z",
-    "Aquí podrás activar la agrupación por caras. Se hará en tu ordenador, sin internet, y las fotos no se duplican: es solo otra forma de verlas."));
+  if (S.view.kind === "personas") return renderPersons(v);
+  if (S.view.kind === "persona") {
+    const per = (S.persons || []).find((x) => x.id === S.view.id);
+    if (!per) return;
+    v.append(el("div", { class: "section-head wrap" },
+      el("button", { class: "btn ghost", onclick: () => go({ kind: "personas" }) }, "← Personas"),
+      el("img", { class: "person-head", src: fileSrc(per.cover), alt: "" }),
+      el("h1", {}, per.name || "Sin nombre"),
+      el("button", { class: "btn small", onclick: () => safe(() => namePerson(per)) }, per.name ? "Cambiar nombre" : "Ponerle nombre"),
+      el("button", { class: "btn small", onclick: () => safe(() => mergePerson(per)) }, "Es la misma persona que…"),
+      el("button", { class: "btn small ghost", onclick: () => safe(() => hidePerson(per)) }, per.hidden ? "Mostrar" : "Ocultar")),
+      el("p", { class: "muted" }, "Si alguna foto no es de esta persona, selecciónala y pulsa «No es esta persona»."));
+  }
 
   if (S.view.kind === "revisar") return renderReview(v);
   if (S.view.kind === "papelera") return renderTrash(v);
@@ -894,7 +923,7 @@ function updateSelection() {
   const n = S.selected.size;
   $("selbar").hidden = n === 0;
   $("sel-count").textContent = window.innerWidth <= 700 ? String(n) : n === 1 ? "1 seleccionada" : `${n} seleccionadas`;
-  $("sel-album").querySelector(".lbl").textContent = S.view.kind === "mialbum" ? "Quitar del álbum" : "Añadir a álbum";
+  $("sel-album").querySelector(".lbl").textContent = S.view.kind === "mialbum" ? "Quitar del álbum" : S.view.kind === "persona" ? "No es esta persona" : "Añadir a álbum";
   $("sel-private").querySelector(".lbl").textContent = S.view.kind === "privada" ? "Sacar de privada" : "Privada";
   $("view").classList.toggle("selecting", n > 0);
   document.querySelectorAll(".tile[data-id]").forEach((t) =>
@@ -1394,6 +1423,80 @@ listen("send-done", (e) => {
 });
 
 // ---------- álbumes propios (solo referencias: las fotos no se copian) ----------
+// ---------- personas (caras) ----------
+const ICON_PERSON = "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z";
+function renderPersons(v) {
+  const F = S.faces || {};
+  v.append(el("div", { class: "section-head" }, el("h1", {}, "Personas"),
+    F.enabled ? el("button", { class: "btn small ghost", onclick: () => safe(disableFaces) }, "Desactivar") : null));
+  if (!F.enabled) {
+    return v.append(el("div", { class: "empty" }, bigIcon(ICON_PERSON),
+      el("h2", {}, "Agrupar fotos por caras"),
+      el("p", {}, `La app busca las caras de tus fotos y junta las de la misma persona, para que puedas ponerles nombre y ver todas sus fotos. Se hace en tu ${isMobile() ? "teléfono" : "ordenador"}, sin internet: nada sale de aquí.`),
+      el("p", {}, "Las fotos no se mueven ni se copian. Puedes desactivarlo cuando quieras."),
+      el("button", { class: "btn primary", onclick: () => safe(enableFaces) }, "Activar")));
+  }
+  const busy = F.running || F.done < F.total;
+  if (busy && F.total) {
+    v.append(el("p", { class: "hint" }, `Buscando caras… Llevo ${F.done.toLocaleString(LOCALE)} de ${F.total.toLocaleString(LOCALE)} fotos. Puedes seguir usando la app; las personas irán apareciendo.`));
+  }
+  const P = S.persons || [];
+  const shown = P.filter((p) => !p.hidden);
+  const hidden = P.filter((p) => p.hidden);
+  if (!shown.length && !hidden.length) {
+    return v.append(el("p", { class: "muted", style: "margin-top:24px" }, busy
+      ? "Aún no he encontrado a nadie que salga en varias fotos."
+      : "No he encontrado a nadie que salga en más de una foto."));
+  }
+  const personCard = (p) => el("button", { class: "card person-card", onclick: () => go({ kind: "persona", id: p.id }) },
+    el("div", { class: "cover round" }, el("img", { src: fileSrc(p.cover), loading: "lazy", alt: "" })),
+    el("div", { class: "card-title" }, p.name || "Sin nombre"),
+    el("div", { class: "card-sub" }, `${p.photo_ids.length} foto${p.photo_ids.length === 1 ? "" : "s"}`));
+  if (shown.length) {
+    v.append(el("p", { class: "muted" }, "Toca una cara para ver sus fotos y ponerle nombre. Si una persona sale repetida, ábrela y pulsa «Es la misma persona que…»."),
+      el("div", { class: "cards persons" }, shown.map(personCard)));
+  }
+  if (hidden.length) {
+    v.append(el("h2", { class: "tools-sub" }, "Ocultas"), el("div", { class: "cards persons" }, hidden.map(personCard)));
+  }
+}
+async function enableFaces() {
+  await invoke("faces_enable", { on: true });
+  toast("Activado. Voy buscando caras poco a poco, sin internet.");
+  await loadPhotos();
+}
+async function disableFaces() {
+  const ok = await confirmDialog("¿Desactivar la agrupación por caras?",
+    [["Se borrarán los nombres y grupos de personas que hay en la app. Tus fotos no se tocan."]], "Desactivar", null, false);
+  if (!ok) return;
+  await invoke("faces_enable", { on: false });
+  await loadPhotos();
+}
+async function namePerson(per) {
+  const name = await promptDialog(per.name ? "Cambiar nombre" : "¿Quién es?", per.name || "", "Escribe su nombre, por ejemplo «Mamá» o «Lucía».");
+  if (name === null) return;
+  await invoke("person_rename", { id: per.id, name });
+  await loadPhotos();
+}
+async function hidePerson(per) {
+  await invoke("person_hide", { id: per.id, hidden: !per.hidden });
+  if (!per.hidden) { toast("Persona oculta. La encontrarás al final de «Personas»."); return go({ kind: "personas" }); }
+  await loadPhotos();
+}
+async function mergePerson(per) {
+  const others = (S.persons || []).filter((p) => p.id !== per.id);
+  if (!others.length) return toast("No hay otras personas con las que juntarla.");
+  const pick = await choose("¿Con quién es la misma persona?", others.map((p) => ({
+    icon: ICON_PERSON, img: p.cover, label: p.name || "Sin nombre", sub: `${p.photo_ids.length} fotos`, value: p.id,
+  })), "Se juntarán sus fotos en una sola persona.");
+  if (pick == null) return;
+  // Se queda el nombre que haya; si los dos tienen, el de la persona que estás viendo.
+  const into = per.name || !others.find((p) => p.id === pick)?.name ? per.id : pick;
+  const from = into === per.id ? pick : per.id;
+  await invoke("person_merge", { into, from });
+  await go({ kind: "persona", id: into });
+}
+
 function renderMyAlbums(v) {
   const A = S.myAlbums || [];
   v.append(el("div", { class: "section-head" }, el("h1", {}, "Álbumes"),
@@ -1439,6 +1542,12 @@ async function deleteMyAlbum(a) {
 }
 async function selectionAlbum() {
   const ids = [...S.selected];
+  if (S.view.kind === "persona") {
+    for (const photoId of ids) await invoke("person_remove_photo", { id: S.view.id, photoId });
+    clearSelection();
+    await loadPhotos();
+    return toast("Listo. Esas fotos ya no salen en esta persona. Las fotos no se han tocado.");
+  }
   if (S.view.kind === "mialbum") {
     await invoke("my_album_edit", { id: S.view.id, name: null, add: [], remove: ids, delete: false });
     clearSelection();
@@ -1616,7 +1725,8 @@ function renderTools(v) {
       "Idioma", LANG === "it" ? "Italiano" : "Español", () => safe(chooseLanguage)),
     isMobile() && window.AppFotosAndroid?.shareApp ? card("M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11A2.99 2.99 0 0 0 21 5a3 3 0 1 0-5.91.7L8.04 9.81A2.99 2.99 0 0 0 3 12a3 3 0 0 0 5.04 2.19l7.12 4.16c-.05.21-.08.43-.08.65A2.92 2.92 0 1 0 18 16.08z",
       "Compartir la app", "Mándala por WhatsApp para que otros la instalen", () => { window.AppFotosAndroid.shareApp(); toast("Preparando la app para compartir…"); }) : null,
-    card("M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z", "Personas", "Agrupar por caras (próximamente)", () => go({ kind: "personas" })),
+    card("M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z", "Personas",
+      S.facesOn ? "Agrupar por caras: activado" : "Agrupar por caras (desactivado)", () => go({ kind: "personas" })),
   ];
   v.append(el("div", { class: "section-head" }, el("h1", {}, "Herramientas")),
     el("p", { class: "muted" }, "Para comprimir a ZIP, mover a otra unidad o añadir a un álbum: selecciona fotos y usa los botones de arriba."),
@@ -1916,7 +2026,7 @@ function choose(title, items, hint) {
     const list = el("div", { class: "choices" }, ...items.map((it) => el("button", {
       class: `choice${it.indent ? " indent" : ""}`,
       onclick: () => { picked = it.value; $("c-cancel").click(); },
-    }, icon(it.icon || ICON.folder), el("span", { class: "grow" }, el("span", {}, it.label), it.sub ? el("span", { class: "sub" }, it.sub) : null))));
+    }, it.img ? el("img", { class: "choice-img", src: fileSrc(it.img), alt: "" }) : icon(it.icon || ICON.folder), el("span", { class: "grow" }, el("span", {}, it.label), it.sub ? el("span", { class: "sub" }, it.sub) : null))));
     confirmDialog(title, hint ? [[hint, "hint"]] : [], "", list, false).then(() => resolve(picked));
     $("c-ok").hidden = true;
     const restore = () => { $("c-ok").hidden = false; };
@@ -2079,6 +2189,7 @@ listen("scan-done", async (e) => {
   await loadOverview();
   await loadPhotos();
   invoke("content_start").catch(() => {});
+  invoke("faces_start").catch(() => {});
   if (error) return toast(`No se pudo terminar: ${error}`, 8000);
   const sum = (k) => reports.reduce((a, r) => a + r[k], 0);
   const parts = [];
@@ -2245,5 +2356,6 @@ document.addEventListener("keydown", (e) => {
   setInterval(checkDrives, 4000);
   await checkLowSpace();
   invoke("content_start").catch(() => {});
+  invoke("faces_start").catch(() => {});
   setInterval(checkLowSpace, 10 * 60 * 1000);
 })();

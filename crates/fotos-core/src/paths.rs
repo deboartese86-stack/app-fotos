@@ -15,6 +15,11 @@ pub fn thumbs_dir(base: &Path) -> PathBuf {
     base.join("miniaturas")
 }
 
+/// Miniaturas de las caras (para la vista «Personas»).
+pub fn faces_dir(base: &Path) -> PathBuf {
+    base.join("caras")
+}
+
 /// Ruta relativa a la raíz de la unidad, siempre con `/` para que sea estable
 /// aunque cambie la letra de la unidad.
 pub fn to_rel(root: &Path, path: &Path) -> Option<String> {

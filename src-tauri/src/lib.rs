@@ -23,6 +23,8 @@ struct AppState {
     receiver: Mutex<Option<fotos_core::transfer::Receiver>>,
     /// Análisis de «qué sale en la foto» en marcha.
     content_running: Arc<AtomicBool>,
+    /// Búsqueda de caras en marcha.
+    faces_running: Arc<AtomicBool>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -944,6 +946,159 @@ fn content_search(state: State<AppState>, labels: Vec<u16>) -> CmdResult<Vec<i64
     state.catalog.lock().unwrap().photos_with_labels(&labels, 0.2).map_err(err)
 }
 
+// ---------- caras ----------
+
+#[derive(Clone, Serialize)]
+struct FacesStatus {
+    enabled: bool,
+    done: i64,
+    total: i64,
+    running: bool,
+}
+
+fn faces_enabled(cat: &Catalog) -> bool {
+    cat.meta_get("caras").ok().flatten().as_deref() == Some("1")
+}
+
+#[tauri::command]
+fn faces_status(state: State<AppState>) -> CmdResult<FacesStatus> {
+    let cat = state.catalog.lock().unwrap();
+    let (done, total) = cat.faces_progress().map_err(err)?;
+    Ok(FacesStatus { enabled: faces_enabled(&cat), done, total, running: state.faces_running.load(Ordering::SeqCst) })
+}
+
+/// Activa o desactiva la agrupación por caras. Al desactivarla se borra todo lo
+/// que se había guardado de las caras (las fotos no se tocan).
+#[tauri::command]
+fn faces_enable(app: AppHandle, state: State<AppState>, on: bool) -> CmdResult<()> {
+    {
+        let cat = state.catalog.lock().unwrap();
+        cat.meta_set("caras", if on { Some("1") } else { None }).map_err(err)?;
+        if !on {
+            cat.clear_faces().map_err(err)?;
+            let _ = std::fs::remove_dir_all(paths::faces_dir(&state.data_dir));
+        }
+    }
+    if on {
+        faces_start(app, state)?;
+    }
+    Ok(())
+}
+
+/// Busca caras en segundo plano en las fotos que aún no se han mirado.
+#[tauri::command]
+fn faces_start(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
+    if !faces_enabled(&state.catalog.lock().unwrap()) || state.faces_running.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let data_dir = state.data_dir.clone();
+    let running = state.faces_running.clone();
+    let busy = state.scanning.clone();
+    let content = state.content_running.clone();
+    std::thread::spawn(move || {
+        let work = || -> Result<(), String> {
+            let cat = Catalog::open(&paths::catalog_path(&data_dir)).map_err(err)?;
+            let faces_dir = paths::faces_dir(&data_dir);
+            std::fs::create_dir_all(&faces_dir).map_err(err)?;
+            let mut engine: Option<fotos_core::faces::FaceEngine> = None;
+            loop {
+                // Primero el escaneo y «qué sale en la foto», que son más rápidos.
+                while busy.load(Ordering::SeqCst) || content.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                if !faces_enabled(&cat) {
+                    break;
+                }
+                let batch = cat.photos_without_faces(16).map_err(err)?;
+                if batch.is_empty() {
+                    break;
+                }
+                if engine.is_none() {
+                    engine = Some(fotos_core::faces::FaceEngine::new().map_err(err)?);
+                }
+                let e = engine.as_ref().unwrap();
+                // Se recarga en cada tanda por si mientras tanto se juntaron personas.
+                let mut clusters = fotos_core::faces::Clusterer::load(&cat).map_err(err)?;
+                for (id, path, thumb) in batch {
+                    let img = path
+                        .as_deref()
+                        .and_then(|p| fotos_core::faces::open_for_faces(std::path::Path::new(p)))
+                        .or_else(|| image::open(&thumb).ok());
+                    let faces = img.and_then(|i| e.faces(&i).ok()).unwrap_or_default();
+                    let rows: Vec<_> = faces.iter().map(|f| (f.bbox, f.score, f.embedding.clone())).collect();
+                    let ids = cat.add_faces(id, &rows).map_err(err)?;
+                    for (fid, f) in ids.into_iter().zip(&faces) {
+                        let _ = f.crop.save_with_format(faces_dir.join(format!("{fid}.jpg")), image::ImageFormat::Jpeg);
+                        clusters.assign(&cat, fid, &f.embedding).map_err(err)?;
+                    }
+                }
+                if let Ok((done, total)) = cat.faces_progress() {
+                    let _ = app.emit("faces-progress", FacesStatus { enabled: true, done, total, running: true });
+                }
+            }
+            Ok(())
+        };
+        let r = work();
+        running.store(false, Ordering::SeqCst);
+        let _ = app.emit("faces-done", r.err());
+    });
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct PersonOut {
+    id: i64,
+    name: Option<String>,
+    hidden: bool,
+    cover: String,
+    photo_ids: Vec<i64>,
+}
+
+/// Personas con al menos 2 fotos (o con nombre).
+#[tauri::command]
+fn persons(state: State<AppState>) -> CmdResult<Vec<PersonOut>> {
+    let dir = paths::faces_dir(&state.data_dir);
+    let mut out: Vec<PersonOut> = state
+        .catalog
+        .lock()
+        .unwrap()
+        .persons()
+        .map_err(err)?
+        .into_iter()
+        .filter(|p| p.photo_ids.len() >= 2 || p.name.is_some())
+        .map(|p| PersonOut {
+            id: p.id,
+            name: p.name,
+            hidden: p.hidden,
+            cover: dir.join(format!("{}.jpg", p.cover_face)).to_string_lossy().into_owned(),
+            photo_ids: p.photo_ids,
+        })
+        .collect();
+    out.sort_by(|a, b| b.name.is_some().cmp(&a.name.is_some()).then(b.photo_ids.len().cmp(&a.photo_ids.len())));
+    Ok(out)
+}
+
+#[tauri::command]
+fn person_rename(state: State<AppState>, id: i64, name: Option<String>) -> CmdResult<()> {
+    let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    state.catalog.lock().unwrap().rename_person(id, name.as_deref()).map_err(err)
+}
+
+#[tauri::command]
+fn person_hide(state: State<AppState>, id: i64, hidden: bool) -> CmdResult<()> {
+    state.catalog.lock().unwrap().hide_person(id, hidden).map_err(err)
+}
+
+#[tauri::command]
+fn person_merge(state: State<AppState>, into: i64, from: i64) -> CmdResult<()> {
+    state.catalog.lock().unwrap().merge_persons(into, from).map_err(err)
+}
+
+#[tauri::command]
+fn person_remove_photo(state: State<AppState>, id: i64, photo_id: i64) -> CmdResult<()> {
+    state.catalog.lock().unwrap().remove_photo_from_person(id, photo_id).map_err(err)
+}
+
 #[derive(Clone, Serialize)]
 struct ExportDone {
     copied: usize,
@@ -1156,12 +1311,21 @@ pub fn run() {
                 pin_fails: Mutex::new((0, None)),
                 receiver: Mutex::new(None),
                 content_running: Arc::new(AtomicBool::new(false)),
+                faces_running: Arc::new(AtomicBool::new(false)),
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             content_start,
             content_status,
+            faces_enable,
+            faces_start,
+            faces_status,
+            persons,
+            person_rename,
+            person_hide,
+            person_merge,
+            person_remove_photo,
             content_search,
             overview,
             timeline,

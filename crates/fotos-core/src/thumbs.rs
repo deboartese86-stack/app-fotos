@@ -74,7 +74,7 @@ pub fn sharpness(img: &DynamicImage) -> f64 {
     sum2 / n - mean * mean
 }
 
-fn apply_orientation(img: DynamicImage, o: u32) -> DynamicImage {
+pub fn apply_orientation(img: DynamicImage, o: u32) -> DynamicImage {
     match o {
         2 => img.fliph(),
         3 => img.rotate180(),

@@ -1,9 +1,9 @@
-name: Prueba de reconocimiento de fotos
+name: Prueba de reconocimiento de fotos y caras
 
 on:
   push:
     branches: [main]
-    paths: ["crates/fotos-core/src/content.rs", "crates/fotos-core/models/**", "crates/fotos-core/tests/contenido.rs", ".github/workflows/contenido.yml"]
+    paths: ["crates/fotos-core/src/content.rs", "crates/fotos-core/src/faces.rs", "crates/fotos-core/tests/caras.rs", "crates/fotos-core/models/**", "crates/fotos-core/tests/contenido.rs", ".github/workflows/contenido.yml"]
   workflow_dispatch:
 
 jobs:
@@ -13,20 +13,33 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Fotos de prueba (Wikimedia Commons)
+      - name: Fotos de prueba
         run: |
+          get() { curl -sfL -o "$1" "$2" || echo "no se pudo bajar $1"; }
+          # Una foto por clase de ImageNet (github.com/EliSchwartz/imagenet-sample-images).
           mkdir -p fotos-prueba && cd fotos-prueba
-          UA="AppFotos-CI/1.0 (prueba de reconocimiento)"
-          get() { curl -sfL -A "$UA" -o "$1" "$2" || echo "no se pudo bajar $1"; }
-          get gato-1.jpg "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3a/Cat03.jpg/640px-Cat03.jpg"
-          get gato-2.jpg "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4d/Cat_November_2010-1a.jpg/640px-Cat_November_2010-1a.jpg"
-          get perro-1.jpg "https://upload.wikimedia.org/wikipedia/commons/thumb/2/26/YellowLabradorLooking_new.jpg/640px-YellowLabradorLooking_new.jpg"
-          get perro-2.jpg "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d9/Collage_of_Nine_Dogs.jpg/640px-Collage_of_Nine_Dogs.jpg"
-          get playa-1.jpg "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1e/Praia_do_Camilo_-_Lagos_-_Portugal.jpg/640px-Praia_do_Camilo_-_Lagos_-_Portugal.jpg"
-          get camper-1.jpg "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7b/VW_T2_Westfalia.jpg/640px-VW_T2_Westfalia.jpg"
-          find . -size -2k -delete
+          B=https://raw.githubusercontent.com/EliSchwartz/imagenet-sample-images/master
+          get gato-1.jpg "$B/n02123045_tabby.JPEG"
+          get gato-2.jpg "$B/n02124075_Egyptian_cat.JPEG"
+          get perro-1.jpg "$B/n02099712_Labrador_retriever.JPEG"
+          get perro-2.jpg "$B/n02110958_pug.JPEG"
+          get playa-1.jpg "$B/n09428293_seashore.JPEG"
+          get camper-1.jpg "$B/n04065272_recreational_vehicle.JPEG"
+          ls -la && cd ..
+          # Caras (ejemplos de github.com/ageitgey/face_recognition, licencia MIT).
+          mkdir -p caras-prueba && cd caras-prueba
+          C=https://raw.githubusercontent.com/ageitgey/face_recognition/master/examples
+          get obama-1.jpg "$C/obama.jpg"
+          get obama-2.jpg "$C/obama2.jpg"
+          get obama-3.jpg "$C/obama_small.jpg"
+          get biden-1.jpg "$C/biden.jpg"
+          get grupo-1.jpg "$C/two_people.jpg"
           ls -la
+          test "$(ls ../fotos-prueba | wc -l)" -ge 6 && test "$(ls | wc -l)" -ge 5
       - name: Probar
         env:
           FOTOS_TEST_IMG_DIR: ${{ github.workspace }}/fotos-prueba
-        run: cargo test --release -p fotos-core --test contenido -- --nocapture
+          FOTOS_TEST_CARAS_DIR: ${{ github.workspace }}/caras-prueba
+        run: |
+          cargo test --release -p fotos-core --test contenido -- --nocapture
+          cargo test --release -p fotos-core --test caras -- --nocapture

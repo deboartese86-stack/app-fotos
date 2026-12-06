@@ -21,6 +21,7 @@ pub mod places;
 pub mod private;
 pub mod scanner;
 pub mod space;
+pub mod telegram;
 pub mod thumbs;
 pub mod transfer;
 pub mod volume;

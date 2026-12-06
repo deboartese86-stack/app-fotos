@@ -232,7 +232,10 @@ listen("faces-progress", (e) => {
   const now = Date.now();
   if (now - (S.facesRefresh || 0) > 8000) { S.facesRefresh = now; loadPhotos(); }  // como mucho cada 8 s
 });
-listen("faces-done", () => { if (S.view.kind === "personas") loadPhotos(); });
+listen("faces-done", async () => {
+  S.faces = await invoke("faces_status").catch(() => S.faces);
+  if (S.view.kind === "personas") loadPhotos();
+});
 listen("content-done", async () => { S.content = await invoke("content_status").catch(() => S.content); if (S.contentWords?.length) applySearch(); });
 invoke("content_status").then((c) => { S.content = c; }).catch(() => {});
 
@@ -1665,9 +1668,20 @@ function renderPersons(v) {
       el("p", {}, "Las fotos no se mueven ni se copian. Puedes desactivarlo cuando quieras."),
       el("button", { class: "btn primary", onclick: () => safe(enableFaces) }, "Activar")));
   }
-  const busy = F.running || F.done < F.total;
-  if (busy && F.total) {
+  const busy = F.running;
+  const left = F.total - F.done;
+  if (F.running && F.total) {
     v.append(el("p", { class: "hint" }, `Buscando caras… Llevo ${F.done.toLocaleString(LOCALE)} de ${F.total.toLocaleString(LOCALE)} fotos. Puedes seguir usando la app; las personas irán apareciendo.`));
+  } else if (F.error) {
+    v.append(el("div", { class: "hint warn" },
+      el("p", {}, el("b", {}, "La búsqueda de caras se ha parado por un problema.")),
+      el("p", {}, `Motivo: ${F.error}`),
+      el("p", {}, `Faltan ${left.toLocaleString(LOCALE)} fotos por mirar. Tus fotos no se han tocado.`),
+      el("button", { class: "btn primary small", onclick: () => safe(restartFaces) }, "Volver a intentarlo")));
+  } else if (left > 0) {
+    v.append(el("div", { class: "hint" },
+      el("p", {}, `La búsqueda de caras está en pausa. Faltan ${left.toLocaleString(LOCALE)} fotos por mirar.`),
+      el("button", { class: "btn primary small", onclick: () => safe(restartFaces) }, "Seguir buscando")));
   }
   const P = S.persons || [];
   const shown = P.filter((p) => !p.hidden);
@@ -1712,6 +1726,12 @@ function faceImg(p, cls) {
   const img = el("img", { src: fileSrc(p.cover), loading: "lazy", alt: "", class: cls || false });
   img.onerror = () => { if (p.cover_thumb && !img.dataset.alt) { img.dataset.alt = "1"; img.src = fileSrc(p.cover_thumb); } };
   return img;
+}
+async function restartFaces() {
+  await invoke("faces_start");
+  S.faces = await invoke("faces_status").catch(() => S.faces);
+  toast("Sigo buscando caras, poco a poco.");
+  await loadPhotos();
 }
 async function enableFaces() {
   await invoke("faces_enable", { on: true });

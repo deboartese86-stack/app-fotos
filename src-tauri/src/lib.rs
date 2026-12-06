@@ -723,7 +723,14 @@ fn backup_start(app: AppHandle, state: State<AppState>, dest: String, auto: Opti
 /// Pantalla completa para la presentación (en el ordenador).
 #[tauri::command]
 fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> CmdResult<()> {
-    window.set_fullscreen(on).map_err(err)
+    // En el teléfono no hay ventanas: allí lo hace el puente de Android.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return window.set_fullscreen(on).map_err(err);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (window, on);
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]

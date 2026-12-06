@@ -510,3 +510,11 @@ body.mobile .person-move { bottom: calc(76px + env(safe-area-inset-bottom, 0px))
 /* ---------- iconos de la barra en verde (colores de la espiral) ---------- */
 .sidebar .nav svg { fill: url(#grad-espiral); }
 .sidebar .nav, .sidebar .nav.active { color: #22c38a; }
+
+/* ---------- copia en Telegram ---------- */
+.tgbar .progress { width: 120px; }
+.tg-steps { margin: 8px 0 0; padding-left: 22px; }
+.tg-steps li { margin: 6px 0; }
+.tg-check { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; font-size: 14px; }
+.tg-check input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
+.tg-link { margin-top: 10px; }

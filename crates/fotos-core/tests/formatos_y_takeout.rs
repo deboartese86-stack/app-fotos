@@ -9,6 +9,7 @@ use fotos_core::scanner::{scan, ScanOptions};
 use fotos_core::volume::FakeVolumes;
 
 const HEIC: &[u8] = include_bytes!("fixtures/pequena.heic");
+const JXL: &[u8] = include_bytes!("fixtures/pequena.jxl");
 
 fn jpeg(w: u32, h: u32, seed: u8) -> Vec<u8> {
     let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x as u8).wrapping_add(seed), (y as u8).wrapping_mul(3), seed]));
@@ -76,6 +77,8 @@ fn heic_raw_video_y_takeout() {
     raw.extend(jpeg(320, 240, 9));
     write(&fotos.join("movil/raw.DNG"), &raw);
     write(&fotos.join("movil/clip.mp4"), &mp4_with_date(1_700_000_000));
+    write(&fotos.join("movil/nueva.JXL"), JXL);
+    write(&fotos.join("camara/MOV001.MOD"), &mp4_with_date(1_600_000_000));
 
     // Google Takeout: foto sin EXIF + .json con fecha y lugar; una repetida «(1)»
     // y una editada.
@@ -94,7 +97,7 @@ fn heic_raw_video_y_takeout() {
     let before = fingerprint(&fotos);
     let r = scan(&catalog, &vols, &fotos, &opts, &AtomicBool::new(false), |_| {}).unwrap();
     assert_eq!(r.unreadable, 0, "{r:?}");
-    assert_eq!(r.added, 7, "{r:?}");
+    assert_eq!(r.added, 9, "{r:?}");
 
     let tl = catalog.timeline(None).unwrap();
     let by = |n: &str| tl.iter().find(|p| p.name == n).unwrap_or_else(|| panic!("falta {n}")).clone();
@@ -108,6 +111,12 @@ fn heic_raw_video_y_takeout() {
     let rw = by("raw.DNG");
     assert!(rw.thumb.is_some());
     assert_eq!((rw.width, rw.height), (Some(320), Some(240)));
+
+    let j = by("nueva.JXL");
+    assert_eq!((j.width, j.height), (Some(80), Some(60)), "JPEG XL");
+    let px = image::open(j.thumb.as_ref().unwrap()).unwrap().to_rgb8().get_pixel(40, 30).0;
+    assert!(px[0] > 170 && px[1] < 80 && px[2] < 70, "colores del JPEG XL: {px:?}");
+    assert_eq!(by("MOV001.MOD").kind, "video");
 
     let v = by("clip.mp4");
     assert_eq!(v.date.as_deref(), Some(local(1_700_000_000).as_str()));

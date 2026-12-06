@@ -2035,8 +2035,14 @@ function tgBar(title, detail, pct) {
 listen("tg-progress", (e) => {
   const [p, kind] = e.payload;
   const verb = kind === "restore" ? "Recuperando" : "Guardando en Telegram";
-  const pct = p.bytes_total ? (100 * p.bytes_done) / p.bytes_total : p.total ? (100 * p.done) / p.total : 0;
-  tgBar(p.total ? `${verb} ${Math.min(p.done + 1, p.total)} de ${p.total}` : `${verb}…`,
+  // La subida cuenta también lo ya guardado otras veces: no vuelve a cero.
+  const pct = kind === "upload"
+    ? (p.total ? (100 * p.done) / p.total : 0)
+    : p.bytes_total ? (100 * p.bytes_done) / p.bytes_total : p.total ? (100 * p.done) / p.total : 0;
+  const n = (x) => x.toLocaleString(LOCALE);
+  tgBar(!p.total ? `${verb}…`
+    : kind === "upload" ? `Guardadas en Telegram: ${n(p.done)} de ${n(p.total)}`
+    : `${verb} ${n(Math.min(p.done + 1, p.total))} de ${n(p.total)}`,
     p.current ? `${p.current} · cifrado` : "", pct);
 });
 listen("tg-done", async (e) => {

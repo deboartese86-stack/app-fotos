@@ -24,7 +24,7 @@ const invoke = (cmd, args) => {
 };
 const listen = (ev, cb) => T.event.listen(ev, cb);
 // Formatos que el visor web no muestra: la app prepara una copia JPEG para verlos.
-const NEEDS_PREVIEW = /\.(heic|heif|hif|dng|tiff?|cr2|cr3|nef|nrw|arw|orf|rw2|raf|pef|srw)$/i;
+const NEEDS_PREVIEW = /\.(heic|heif|hif|heics|jxl|dng|tiff?|cr2|cr3|crw|nef|nrw|arw|srf|sr2|orf|rw2|rwl|raf|pef|srw|3fr|mrw|kdc|dcr|erf|iiq|mef|mos|x3f)$/i;
 const fileSrc = (p) => T.core.convertFileSrc(p);
 
 // ---------- estado ----------

@@ -19,6 +19,10 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
     if is_heif(bytes) {
         return decode_heif(bytes).map(|img| Decoded { img, oriented: true });
     }
+    if is_jxl(bytes) {
+        // JPEG XL aplica su propia orientación al decodificar.
+        return decode_jxl(bytes).map(|img| Decoded { img, oriented: true });
+    }
     let first = ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())
@@ -50,6 +54,20 @@ pub fn is_heif(b: &[u8]) -> bool {
     });
     let avif = brands.iter().any(|x| matches!(*x, b"avif" | b"avis"));
     heic || (!avif && brands.iter().any(|x| matches!(*x, b"mif1" | b"msf1")))
+}
+
+/// JPEG XL: código suelto (`FF 0A`) o en contenedor (`JXL `).
+pub fn is_jxl(b: &[u8]) -> bool {
+    b.starts_with(&[0xFF, 0x0A]) || b.starts_with(&[0, 0, 0, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A])
+}
+
+fn decode_jxl(bytes: &[u8]) -> Result<DynamicImage, String> {
+    let dec = jxl_oxide::integration::JxlDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| format!("JPEG XL: {e}"))?;
+    let img = DynamicImage::from_decoder(dec).map_err(|e| format!("JPEG XL: {e}"))?;
+    Ok(match img {
+        DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) | DynamicImage::ImageLuma8(_) => img,
+        other => DynamicImage::ImageRgb8(other.to_rgb8()),
+    })
 }
 
 fn decode_heif(bytes: &[u8]) -> Result<DynamicImage, String> {

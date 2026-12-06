@@ -57,20 +57,23 @@ pub struct PhotoMeta {
 }
 
 pub const IMAGE_EXT: &[&str] = &[
-    "jpg", "jpeg", "jpe", "jfif", "png", "heic", "heif", "hif", "avif", "webp", "gif", "bmp", "tif",
-    "tiff",
+    "jpg", "jpeg", "jpe", "jfif", "png", "heic", "heif", "hif", "heics", "avif", "jxl", "webp", "gif",
+    "bmp", "tif", "tiff",
     // RAW de cámaras y del modo «Pro» de los móviles: se muestra la vista
     // previa JPEG que llevan dentro.
-    "dng", "cr2", "cr3", "nef", "nrw", "arw", "orf", "rw2", "raf", "pef", "srw",
+    "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2", "rwl", "raf", "pef",
+    "srw", "3fr", "mrw", "kdc", "dcr", "erf", "iiq", "mef", "mos", "x3f",
 ];
 pub const VIDEO_EXT: &[&str] = &[
-    "mp4", "mov", "3gp", "3g2", "m4v", "mkv", "webm", "avi", "wmv", "mpg", "mpeg", "mts", "m2ts",
+    "mp4", "mov", "3gp", "3g2", "m4v", "mkv", "webm", "avi", "wmv", "asf", "mpg", "mpeg", "mpe", "vob",
+    "mts", "m2ts", "m2t", "mod", "tod", "dv", "flv", "f4v", "ogv", "divx", "insv",
 ];
 
 /// Formatos que el visor web no sabe mostrar: se enseña una copia JPEG.
 pub const NEEDS_PREVIEW_EXT: &[&str] = &[
-    "heic", "heif", "hif", "tif", "tiff", "dng", "cr2", "cr3", "nef", "nrw", "arw", "orf", "rw2",
-    "raf", "pef", "srw",
+    "heic", "heif", "hif", "heics", "jxl", "tif", "tiff", "dng", "cr2", "cr3", "crw", "nef", "nrw",
+    "arw", "srf", "sr2", "orf", "rw2", "rwl", "raf", "pef", "srw", "3fr", "mrw", "kdc", "dcr", "erf",
+    "iiq", "mef", "mos", "x3f",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

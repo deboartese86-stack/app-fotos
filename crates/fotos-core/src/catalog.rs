@@ -456,6 +456,20 @@ impl Catalog {
             .optional()?)
     }
 
+    /// Todos los archivos conocidos de una unidad, por ruta relativa.
+    pub fn files_of_volume(&self, volume_id: i64) -> Result<std::collections::HashMap<String, FileRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT rel_path, id, size, mtime_ns, status, photo_id FROM files WHERE volume_id = ?1",
+        )?;
+        let rows = st.query_map([volume_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                FileRow { id: r.get(1)?, size: r.get(2)?, mtime_ns: r.get(3)?, status: r.get(4)?, photo_id: r.get(5)? },
+            ))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn touch_file(&self, id: i64, gen: i64) -> Result<()> {
         self.conn
             .execute("UPDATE files SET scan_gen = ?2 WHERE id = ?1", params![id, gen])?;

@@ -2815,7 +2815,7 @@ async function askPin(title, hint) {
   return ok ? i.value.trim() : null;
 }
 async function createPin() {
-  const a = await askPin("Crea un PIN", "Al menos 4 números. Si lo olvidas, no podrás abrir la carpeta privada.");
+  const a = await askPin("Crea un PIN", "4 números (o hasta 12 si quieres más seguridad). Si lo olvidas, no podrás abrir la carpeta privada.");
   if (a == null) return false;
   const b = await askPin("Repite el PIN");
   if (b == null) return false;
@@ -2836,7 +2836,7 @@ async function unlockPrivate() {
 async function changePin() {
   const cur = await askPin("PIN actual");
   if (cur == null) return;
-  const a = await askPin("Nuevo PIN", "Al menos 4 números.");
+  const a = await askPin("Nuevo PIN", "4 números (o hasta 12 si quieres más seguridad).");
   if (a == null) return;
   await safe(async () => { await invoke("private_set_pin", { current: cur, pin: a }); toast("PIN cambiado."); });
 }

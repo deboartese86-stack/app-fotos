@@ -20,7 +20,6 @@ struct AppState {
     /// Carpeta privada abierta (se cierra al salir de la app o con «Cerrar»).
     private_open: AtomicBool,
     /// Intentos de PIN fallidos seguidos y hasta cuándo esperar.
-    pin_fails: Mutex<(u32, Option<std::time::Instant>)>,
     /// Ordenador: recepción de fotos del teléfono activa.
     receiver: Mutex<Option<fotos_core::transfer::Receiver>>,
     /// Análisis de «qué sale en la foto» en marcha.
@@ -1681,37 +1680,19 @@ fn private_status(state: State<AppState>) -> CmdResult<PrivateStatus> {
 }
 
 #[tauri::command]
-fn private_set_pin(state: State<AppState>, current: Option<String>, pin: String) -> CmdResult<()> {
-    if let Some(until) = state.pin_fails.lock().unwrap().1 {
-        if std::time::Instant::now() < until {
-            return Err("Demasiados intentos. Espera un poco.".into());
-        }
-    }
+async fn private_set_pin(state: State<'_, AppState>, current: Option<String>, pin: String) -> CmdResult<()> {
     fotos_core::private::set_pin(&state.catalog.lock().unwrap(), current.as_deref(), &pin)?;
     state.private_open.store(true, Ordering::SeqCst);
     Ok(())
 }
 
+/// Abre la carpeta privada. Los fallos y la espera se guardan en el catálogo
+/// (siguen aunque se cierre la app).
 #[tauri::command]
-fn private_unlock(state: State<AppState>, pin: String) -> CmdResult<bool> {
-    let mut fails = state.pin_fails.lock().unwrap();
-    if let Some(until) = fails.1 {
-        let now = std::time::Instant::now();
-        if now < until {
-            return Err(format!("Demasiados intentos. Espera {} segundos.", (until - now).as_secs() + 1));
-        }
-    }
-    let ok = fotos_core::private::check_pin(&state.catalog.lock().unwrap(), &pin).map_err(err)?;
+async fn private_unlock(state: State<'_, AppState>, pin: String) -> CmdResult<bool> {
+    let ok = fotos_core::private::unlock(&state.catalog.lock().unwrap(), &pin)?;
     if ok {
-        *fails = (0, None);
         state.private_open.store(true, Ordering::SeqCst);
-    } else {
-        fails.0 += 1;
-        if fails.0 >= 5 {
-            // 30 s, 60 s, 120 s… hasta 15 minutos.
-            let secs = (30u64 << (fails.0 - 5).min(5)).min(900);
-            fails.1 = Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
-        }
     }
     Ok(ok)
 }
@@ -1783,7 +1764,6 @@ pub fn run() {
                 quiet_scan: Arc::new(AtomicBool::new(false)),
                 cancel: Arc::new(AtomicBool::new(false)),
                 private_open: AtomicBool::new(false),
-                pin_fails: Mutex::new((0, None)),
                 receiver: Mutex::new(None),
                 content_running: Arc::new(AtomicBool::new(false)),
                 faces_running: Arc::new(AtomicBool::new(false)),

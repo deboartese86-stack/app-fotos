@@ -11,6 +11,8 @@ function setLang(l) {
 }
 
 const IT = {
+  "4 números (o hasta 12 si quieres más seguridad). Si lo olvidas, no podrás abrir la carpeta privada.": "4 numeri (o fino a 12 per più sicurezza). Se lo dimentichi, non potrai aprire la cartella privata.",
+  "4 números (o hasta 12 si quieres más seguridad).": "4 numeri (o fino a 12 per più sicurezza).",
   "Bloqueo con huella": "Blocco con impronta",
   "Activado: pide tu huella o PIN al abrir la app": "Attivo: chiede impronta o PIN all'apertura dell'app",
   "Desactivado · pide tu huella o PIN al abrir la app": "Disattivo · chiede impronta o PIN all'apertura dell'app",

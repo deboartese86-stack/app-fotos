@@ -493,10 +493,38 @@ const IT = {
   "Aún no tienes álbumes propios. Selecciona fotos y pulsa «Añadir a álbum», o crea uno aquí.": "Non hai ancora album tuoi. Seleziona foto e premi «Aggiungi ad album», oppure creane uno qui.",
   "Aún no hay carpetas. Pulsa «+» para añadir fotos.": "Non ci sono ancora cartelle. Premi «+» per aggiungere foto.",
   "¿Faltan carpetas? Añade todo el teléfono o la tarjeta SD: se verán todas las carpetas con fotos.": "Mancano cartelle? Aggiungi tutto il telefono o la scheda SD: vedrai tutte le cartelle con foto.",
+  "Pausa": "Pausa",
+  "Seguir": "Continua",
+  "Salir": "Esci",
+  "Cuánto tiempo se ve cada foto": "Quanto tempo resta ogni foto",
+  "Ver como presentación": "Guarda come presentazione",
+  "Ver las fotos una tras otra, a pantalla completa": "Guarda le foto una dopo l'altra, a schermo intero",
+  "Mirando qué falta por copiar…": "Controllo cosa manca da copiare…",
+  "Copiar sola lo nuevo cada vez que abra la app con esta tarjeta puesta": "Copia da sola le foto nuove ogni volta che apro l'app con questa scheda inserita",
+  "Copiar sola lo nuevo cada vez que conecte esta unidad": "Copia da sola le foto nuove ogni volta che collego questa unità",
+  "La copia está al día": "Il backup è aggiornato",
+  "No hay fotos que copiar en:": "Non ci sono foto da copiare in:",
+  "No hay espacio suficiente en el destino. Libera espacio o usa otro disco más grande.": "Non c'è spazio sufficiente nella destinazione. Libera spazio o usa un disco più grande.",
+  "No desconectes la unidad hasta que termine.": "Non scollegare l'unità finché non ha finito.",
+  "Mete una tarjeta SD para poder hacer la copia.": "Inserisci una scheda SD per poter fare il backup.",
+  "Conecta un pendrive o disco externo.": "Collega una chiavetta USB o un disco esterno.",
+  "Se copia cada foto una sola vez en la carpeta «AppFotos Copia», ordenada por año y mes. Las próximas veces solo se copia lo nuevo. Tus fotos originales no se mueven ni se borran.": "Ogni foto si copia una sola volta nella cartella «AppFotos Copia», ordinata per anno e mese. Le volte successive si copia solo ciò che è nuovo. Le tue foto originali non vengono spostate né cancellate.",
+  "Estas fotos no aparecen en ninguna otra parte de App Fotos. Siguen en su carpeta de siempre (no se mueven). Al salir de la app, la carpeta se cierra sola.": "Queste foto non compaiono in nessun'altra parte di App Fotos. Restano nella loro solita cartella (non vengono spostate). Quando esci dall'app, la cartella si chiude da sola.",
 };
 
 // Textos con números o nombres dentro.
 const IT_RE = [
+  // Copia automática, presentación y recuerdos (0.9.4)
+  [/^Copiando a «(.+)» (\d+) de (\d+)$/, "Copia su «$1» $2 di $3"],
+  [/^Copia automática a «(.+)»…$/, "Backup automatico su «$1»…"],
+  [/^Copia automática · última: (.+)$/, (m, a) => `Backup automatico · ultimo: ${itSince(a)}`],
+  [/^Automática a (.+) · última: (.+)$/, (m, a, b) => `Automatico su ${a} · ultimo: ${itSince(b)}`],
+  [/^Las (\d+) fotos ya están copiadas en:$/, "Le $1 foto sono già copiate in:"],
+  [/^Copiando (\d+) fotos nuevas a «(.+)»\. No lo desconectes hasta que termine\.$/, "Copio $1 foto nuove su «$2». Non scollegarlo finché non ha finito."],
+  [/^Copia terminada(?: a «(.+)»)?: (\d+) fotos nuevas copiadas\.(.*)$/, (m, a, n, rest) => `Backup completato${a ? ` su «${a}»` : ""}: ${n} foto nuove copiate.${rest.replace(/ (\d+) no se pudieron copiar \((.*)\)\./, " $1 non sono state copiate ($2).").replace(" Ya puedes desconectar la unidad.", " Ora puoi scollegare l'unità.")}`],
+  [/^Copia cancelada: (\d+) copiadas\. El resto se copiará la próxima vez\.$/, "Backup annullato: $1 copiate. Il resto verrà copiato la prossima volta."],
+  [/^No hay espacio en «(.+)» para copiar (\d+) fotos nuevas \((.+)\)\. Libera espacio en esa unidad\.$/, "Non c'è spazio su «$1» per copiare $2 foto nuove ($3). Libera spazio in quell'unità."],
+  [/^(Se copia cada foto una sola vez.+ni se borran\.) Copia automática también en: (.+)\.$/, (m, a, b) => `Ogni foto si copia una sola volta nella cartella «AppFotos Copia», ordinata per anno e mese. Le volte successive si copia solo ciò che è nuovo. Le tue foto originali non vengono spostate né cancellate. Backup automatico anche su: ${b.replace(/no conectado; última: ([^)]+)/g, (x, y) => `non collegato; ultimo: ${itSince(y)}`)}.`],
   [/^Mover a otra persona \(1 foto\)$/, "Sposta a un'altra persona (1 foto)"],
   [/^Mover a otra persona \((\d+) fotos\)$/, "Sposta a un'altra persona ($1 foto)"],
   [/^Listo\. Pasadas a la persona nueva\. Las fotos no se han tocado\.$/, "Fatto. Passate alla nuova persona. Le foto non sono state toccate."],
@@ -620,11 +648,21 @@ const IT_RE = [
   [/^(.+) · unidad desconectada$/, "$1 · unità scollegata"],
   [/^(Eliminar (?:día|mes|lugar|toda la carpeta)) \((\d+) fotos?\)$/, (m, a, n) => `${IT[a] || a} (${n} foto)`],
   [/^(\d+) fotos? · (.+)$/, (m, n, rest) => `${n} foto · ${tr(rest)}`],
+  [/^(.+ · \d+) fotos$/, "$1 foto"],
+  [/^(\d+) de (\d+)$/, "$1 di $2"],
 ];
 
 const MES_IT = { enero: "gennaio", febrero: "febbraio", marzo: "marzo", abril: "aprile", mayo: "maggio", junio: "giugno",
   julio: "luglio", agosto: "agosto", septiembre: "settembre", octubre: "ottobre", noviembre: "novembre", diciembre: "dicembre" };
 const MES_RE = /\b(enero|febrero|abril|mayo|junio|julio|septiembre|octubre|noviembre|diciembre)\b(?= \d{4}|\s*[–-])/gi;
+
+function itSince(x) {
+  if (x === "aún no se ha hecho") return "non ancora fatto";
+  if (x === "ayer") return "ieri";
+  let m = x.match(/^hoy a las (.+)$/); if (m) return `oggi alle ${m[1]}`;
+  m = x.match(/^hace (\d+) días$/); if (m) return `${m[1]} giorni fa`;
+  return x;
+}
 
 function tr(s) {
   if (LANG !== "it" || !s) return s;

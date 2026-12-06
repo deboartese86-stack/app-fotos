@@ -27,21 +27,69 @@ pub fn make_thumb(
     orientation: u32,
     out: &Path,
 ) -> Result<ThumbInfo, String> {
-    let d = crate::decode::decode(bytes)?;
-    let img = if d.oriented { d.img } else { apply_orientation(d.img, orientation) };
-    let (width, height) = (img.width(), img.height());
+    // JPEG (casi todas las fotos de móvil): se decodifica ya reducido, mucho
+    // más rápido que abrirlo entero para luego achicarlo.
+    let (img, width, height) = match decode_jpeg_reduced(bytes, SHARP_SIZE) {
+        Some((img, w, h)) => {
+            let img = apply_orientation(img, orientation);
+            let (w, h) = if matches!(orientation, 5..=8) { (h, w) } else { (w, h) };
+            (img, w, h)
+        }
+        None => {
+            let d = crate::decode::decode(bytes)?;
+            let img = if d.oriented { d.img } else { apply_orientation(d.img, orientation) };
+            let (w, h) = (img.width(), img.height());
+            (img, w, h)
+        }
+    };
     let sharpness = sharpness(&img);
     if !out.exists() {
         if let Some(dir) = out.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let t = img.thumbnail(THUMB_SIZE, THUMB_SIZE).to_rgb8();
-        let tmp = out.with_extension("tmp");
+        let tmp = unique_tmp(out);
         t.save_with_format(&tmp, image::ImageFormat::Jpeg)
             .map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, out).map_err(|e| e.to_string())?;
     }
     Ok(ThumbInfo { width, height, sharpness })
+}
+
+/// Tamaño al que se mide la nitidez (y mínimo al que se decodifica un JPEG).
+const SHARP_SIZE: u32 = 800;
+
+/// Decodifica un JPEG directamente a 1/2, 1/4 u 1/8 de su tamaño (lo justo
+/// para que el lado mayor no baje de `min_side`). Devuelve la imagen y el
+/// tamaño original. `None` si no es un JPEG normal (se usa el camino general).
+pub(crate) fn decode_jpeg_reduced(bytes: &[u8], min_side: u32) -> Option<(DynamicImage, u32, u32)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut dec = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+    dec.read_info().ok()?;
+    let info = dec.info()?;
+    let (w, h) = (info.width as u32, info.height as u32);
+    let long = w.max(h).max(1);
+    let k = (min_side as f64 / long as f64).min(1.0);
+    let req_w = ((w as f64 * k).ceil() as u16).max(1);
+    let req_h = ((h as f64 * k).ceil() as u16).max(1);
+    let (sw, sh) = dec.scale(req_w, req_h).ok()?;
+    let px = dec.decode().ok()?;
+    let img = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => DynamicImage::ImageRgb8(image::RgbImage::from_raw(sw as u32, sh as u32, px)?),
+        jpeg_decoder::PixelFormat::L8 => DynamicImage::ImageLuma8(image::GrayImage::from_raw(sw as u32, sh as u32, px)?),
+        _ => return None,
+    };
+    Some((img, w, h))
+}
+
+/// Nombre temporal propio: varios hilos pueden estar haciendo la misma
+/// miniatura (dos copias de la misma foto) sin pisarse.
+pub(crate) fn unique_tmp(out: &Path) -> PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    out.with_extension(format!("{}-{n}.tmp", std::process::id()))
 }
 
 /// Copia JPEG grande (lado mayor `max`) para ver en el visor los formatos que

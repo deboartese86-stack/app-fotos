@@ -1562,7 +1562,9 @@ async function showCurrent() {
   } else if (path) {
     // HEIC, RAW…: primero la miniatura y, en cuanto está lista, la copia grande.
     const special = NEEDS_PREVIEW.test(p.name || "");
-    const img = el("img", { src: special && p.thumb ? fileSrc(p.thumb) : special ? "" : fileSrc(path), alt: p.name, class: p.rotation ? `rot${p.rotation}` : false });
+    // Se enseña al instante la miniatura y, cuando el original está cargado, se cambia.
+    const quick = !special && p.thumb;
+    const img = el("img", { src: special && p.thumb ? fileSrc(p.thumb) : special ? "" : quick ? fileSrc(p.thumb) : fileSrc(path), alt: p.name, class: [p.rotation ? `rot${p.rotation}` : "", quick ? "ph" : ""].join(" ").trim() || false });
     let tried = false;
     const usePreview = async () => {
       if (tried) return;
@@ -1574,7 +1576,12 @@ async function showCurrent() {
       else if (p.thumb) img.src = fileSrc(p.thumb);
     };
     // Si el WebView no sabe mostrar el archivo (p. ej. una HEIC con nombre .jpg).
-    img.onerror = () => usePreview();
+    if (quick) {
+      const big = new Image();
+      big.onload = () => { if (S.shown[S.viewerIndex] === p) { img.src = big.src; img.classList.remove("ph"); } };
+      big.onerror = () => { img.classList.remove("ph"); usePreview(); };
+      big.src = fileSrc(path);
+    } else img.onerror = () => usePreview();
     if (special) usePreview();
     const wrap = el("div", { class: "zoomwrap" }, img);
     media.append(wrap);
@@ -1588,6 +1595,10 @@ async function showCurrent() {
   // Precargar la siguiente
   const nx = S.shown[S.viewerIndex + 1];
   if (nx && nx.thumb) new Image().src = fileSrc(nx.thumb);
+  // …y su original, para que al pasar ya esté listo.
+  if (nx && nx.kind !== "video" && !NEEDS_PREVIEW.test(nx.name || "")) {
+    invoke("original_path", { photoId: nx.id }).then((pp) => { if (pp) new Image().src = fileSrc(pp); }).catch(() => {});
+  }
 
   renderInfo(p);
   if (SS.on) {

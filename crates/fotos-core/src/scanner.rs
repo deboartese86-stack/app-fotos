@@ -130,47 +130,100 @@ fn scan_with(
     };
     on_progress(&progress);
 
-    // 2. Procesar en lotes para que el catálogo se guarde a menudo.
-    // Lo que ya está en el catálogo, de una vez (mucho más rápido que
+    // 2. Lo que ya está en el catálogo, de una vez (mucho más rápido que
     // preguntar archivo por archivo cuando casi nada ha cambiado).
     let known = catalog.files_of_volume(volume_id)?;
-    let mut takeout: Option<(PathBuf, crate::takeout::DirIndex)> = None;
+    let rels: Vec<String> = candidates
+        .iter()
+        .map(|(p, _)| paths::to_rel(&vol.mount_root, p).unwrap_or_default())
+        .collect();
+
     catalog.begin()?;
     let mut batch_start = std::time::Instant::now();
     let mut pending = 0usize;
-    for (i, (path, kind)) in candidates.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            report.cancelled = true;
-            break;
-        }
-        let rel = paths::to_rel(&vol.mount_root, path).unwrap_or_default();
-        progress.done = i;
-        progress.current = rel.clone();
-        on_progress(&progress);
+    let mut done = 0usize;
 
-        let k = known.get(&rel);
-        if quick && k.is_some_and(|f| f.status == "ok") {
-            // Ya conocido: sin abrirlo ni pedir sus datos.
-            catalog.touch_file(k.unwrap().id, gen)?;
-            report.unchanged += 1;
-        } else {
-            process_file(catalog, volume_id, path, &rel, k, *kind, opts, gen, &mut report, &mut takeout)?;
+    // En la búsqueda automática, lo ya conocido solo se marca como visto.
+    let mut work: Vec<usize> = Vec::new();
+    for (i, rel) in rels.iter().enumerate() {
+        match known.get(rel) {
+            Some(f) if quick && f.status == "ok" => {
+                catalog.touch_file(f.id, gen)?;
+                report.unchanged += 1;
+                done += 1;
+            }
+            _ => work.push(i),
+        }
+    }
+
+    // 3. Leer, calcular el hash y hacer la miniatura de los demás en paralelo
+    // (varios archivos a la vez, uno por núcleo); el catálogo lo escribe solo
+    // este hilo, en el orden en que van terminando.
+    // En el móvil, como mucho 4 a la vez para no agotar la memoria (HEIC grandes).
+    let max_threads = if cfg!(target_os = "android") { 4 } else { 6 };
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, max_threads);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let takeouts = TakeoutCache::default();
+    let mut failure: Option<crate::Error> = None;
+    std::thread::scope(|sc| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Prepared)>(threads * 2);
+        for _ in 0..threads {
+            let tx = tx.clone();
+            let (next, stop, takeouts, work, candidates, rels, known) =
+                (&next, &stop, &takeouts, &work, &candidates, &rels, &known);
+            sc.spawn(move || loop {
+                if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let n = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&i) = work.get(n) else { break };
+                let (path, kind) = &candidates[i];
+                let prep = prepare(path, known.get(&rels[i]), *kind, opts, takeouts);
+                if tx.send((i, prep)).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(tx);
+        for (i, prep) in rx {
+            if failure.is_some() || cancel.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    report.cancelled = true;
+                }
+                stop.store(true, Ordering::Relaxed);
+                continue;  // se vacía la cola sin guardar más
+            }
+            if let Err(e) = store(catalog, volume_id, &rels[i], known.get(&rels[i]), prep, gen, &mut report) {
+                failure = Some(e);
+                continue;
+            }
+            done += 1;
             pending += 1;
+            progress.done = done;
+            progress.current = rels[i].clone();
+            on_progress(&progress);
+            // Guardar a menudo (cada 25 archivos o cada segundo) para que el
+            // resto de la app (borrar, favoritas, caras…) pueda escribir.
+            if pending >= 25 || batch_start.elapsed() >= std::time::Duration::from_secs(1) {
+                if let Err(e) = catalog.commit().and_then(|_| catalog.begin()) {
+                    failure = Some(e);
+                }
+                batch_start = std::time::Instant::now();
+                pending = 0;
+            }
         }
-
-        // Guardar a menudo (cada 25 archivos leídos o cada segundo) para no tener
-        // el catálogo reservado mucho rato mientras se crean miniaturas de vídeo:
-        // así el resto de la app (borrar, favoritas, caras…) puede escribir.
-        if pending >= 25 || batch_start.elapsed() >= std::time::Duration::from_secs(1) {
-            catalog.commit()?;
-            catalog.begin()?;
-            batch_start = std::time::Instant::now();
-            pending = 0;
-        }
+    });
+    if cancel.load(Ordering::Relaxed) {
+        report.cancelled = true;
+    }
+    if let Some(e) = failure {
+        let _ = catalog.commit();
+        return Err(e);
     }
     catalog.commit()?;
 
-    // 3. Solo si el escaneo terminó: lo que no se ha visto ya no está.
+    // 4. Solo si el escaneo terminó: lo que no se ha visto ya no está.
     if !report.cancelled {
         report.missing = catalog.mark_missing(volume_id, &rel_folder, gen)?;
         // Lugares y álbumes virtuales (solo en el catálogo). Si nada cambió no
@@ -185,26 +238,47 @@ fn scan_with(
     Ok(report)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn process_file(
-    catalog: &Catalog,
-    volume_id: i64,
+/// Índices de Google Takeout por carpeta, compartidos entre los hilos.
+#[derive(Default)]
+struct TakeoutCache(std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<crate::takeout::DirIndex>>>);
+
+impl TakeoutCache {
+    fn get(&self, dir: &Path) -> std::sync::Arc<crate::takeout::DirIndex> {
+        if let Some(i) = self.0.lock().unwrap().get(dir) {
+            return i.clone();
+        }
+        let idx = std::sync::Arc::new(crate::takeout::DirIndex::load(dir));
+        self.0.lock().unwrap().insert(dir.to_path_buf(), idx.clone());
+        idx
+    }
+}
+
+/// Lo que un hilo averigua de un archivo, sin tocar el catálogo.
+enum Prepared {
+    Unchanged(i64),
+    Unreadable { size: i64, mtime_ns: i64, error: String },
+    Read {
+        size: i64,
+        mtime_ns: i64,
+        hash: String,
+        kind: MediaKind,
+        meta: metadata::PhotoMeta,
+        dims: Option<(u32, u32)>,
+        thumb: Option<String>,
+        sharp: Option<f64>,
+    },
+}
+
+fn prepare(
     path: &Path,
-    rel: &str,
     known: Option<&crate::catalog::FileRow>,
     kind: MediaKind,
     opts: &ScanOptions,
-    gen: i64,
-    report: &mut ScanReport,
-    takeout: &mut Option<(PathBuf, crate::takeout::DirIndex)>,
-) -> Result<()> {
+    takeouts: &TakeoutCache,
+) -> Prepared {
     let md = match std::fs::metadata(path) {
         Ok(m) => m,
-        Err(e) => {
-            report.unreadable += 1;
-            catalog.upsert_file(volume_id, rel, 0, 0, None, "unreadable", Some(&e.to_string()), gen)?;
-            return Ok(());
-        }
+        Err(e) => return Prepared::Unreadable { size: 0, mtime_ns: 0, error: e.to_string() },
     };
     let size = md.len() as i64;
     let mtime = md.modified().unwrap_or(UNIX_EPOCH);
@@ -213,77 +287,92 @@ fn process_file(
         .map(|d| d.as_nanos() as i64)
         .unwrap_or(0);
 
-    // Sin cambios: no se vuelve a leer.
-    let existing = known.cloned();
-    if let Some(f) = &existing {
+    // Sin cambios: no se vuelve a leer…
+    if let Some(f) = known {
         // …salvo que una versión anterior de la app no supiera leerlo bien.
         let retry = f.meta_ver < META_VER && f.improvable;
         if f.size == size && f.mtime_ns == mtime_ns && f.status == "ok" && !retry {
-            catalog.touch_file(f.id, gen)?;
-            report.unchanged += 1;
-            return Ok(());
+            return Prepared::Unchanged(f.id);
         }
     }
 
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    // Archivo ya conocido que se vuelve a leer: su fecha nueva sustituye a la anterior.
-    let refresh = existing.is_some();
     let limit = if kind == MediaKind::Image { MAX_IMAGE_IN_MEMORY } else { MAX_IN_MEMORY };
-    match read_and_hash(path, md.len(), limit) {
-        Ok((hash, bytes)) => {
-            let mut meta = match &bytes {
-                Some(b) => metadata::read_meta(b, &name, mtime),
-                None => metadata::read_meta(&[], &name, mtime),
-            };
-            if kind == MediaKind::Video {
-                if let Some(v) = crate::video::read(path) {
-                    if let Some(t) = v.taken_at {
-                        meta.taken_at = Some(metadata::fix_video_time(&t, &name));
-                        meta.date_source = Some(metadata::DateSource::Video);
-                    }
-                    if meta.lat.is_none() && v.lat.is_some() {
-                        meta.lat = v.lat;
-                        meta.lon = v.lon;
-                    }
+    let (hash, bytes) = match read_and_hash(path, md.len(), limit) {
+        Ok(x) => x,
+        Err(e) => return Prepared::Unreadable { size, mtime_ns, error: e.to_string() },
+    };
+    let mut meta = match &bytes {
+        Some(b) => metadata::read_meta(b, &name, mtime),
+        None => metadata::read_meta(&[], &name, mtime),
+    };
+    if kind == MediaKind::Video {
+        if let Some(v) = crate::video::read(path) {
+            if let Some(t) = v.taken_at {
+                meta.taken_at = Some(metadata::fix_video_time(&t, &name));
+                meta.date_source = Some(metadata::DateSource::Video);
+            }
+            if meta.lat.is_none() && v.lat.is_some() {
+                meta.lat = v.lat;
+                meta.lon = v.lon;
+            }
+        }
+    }
+    // Fotos de Google Takeout: fecha y lugar del `.json` que las acompaña.
+    if let Some(dir) = path.parent() {
+        if let Some(g) = takeouts.get(dir).lookup(&name) {
+            if meta.date_source != Some(metadata::DateSource::Exif) {
+                if let Some(t) = &g.taken_at {
+                    meta.taken_at = Some(t.clone());
+                    meta.date_source = Some(metadata::DateSource::Google);
                 }
             }
-            // Fotos de Google Takeout: fecha y lugar del `.json` que las acompaña.
-            if let Some(dir) = path.parent() {
-                if takeout.as_ref().map(|(d, _)| d.as_path()) != Some(dir) {
-                    *takeout = Some((dir.to_path_buf(), crate::takeout::DirIndex::load(dir)));
-                }
-                if let Some(g) = takeout.as_ref().and_then(|(_, idx)| idx.lookup(&name)) {
-                    if meta.date_source != Some(metadata::DateSource::Exif) {
-                        if let Some(t) = &g.taken_at {
-                            meta.taken_at = Some(t.clone());
-                            meta.date_source = Some(metadata::DateSource::Google);
-                        }
-                    }
-                    if meta.lat.is_none() && g.lat.is_some() {
-                        meta.lat = g.lat;
-                        meta.lon = g.lon;
-                    }
-                }
+            if meta.lat.is_none() && g.lat.is_some() {
+                meta.lat = g.lat;
+                meta.lon = g.lon;
             }
-            let thumb_file = thumbs::thumb_path(&opts.thumbs_dir, &hash);
-            let mut dims = None;
-            let mut thumb = None;
-            let mut sharp = None;
-            if kind == MediaKind::Image {
-                if let Some(b) = &bytes {
-                    if let Ok(t) = thumbs::make_thumb(b, meta.orientation, &thumb_file) {
-                        dims = Some((t.width, t.height));
-                        // Imágenes pequeñas (stickers, iconos): no se juzga la nitidez.
-                        if t.width.min(t.height) >= 300 {
-                            sharp = Some(t.sharpness);
-                        }
-                        thumb = Some(thumb_file.to_string_lossy().into_owned());
-                    }
+        }
+    }
+    let thumb_file = thumbs::thumb_path(&opts.thumbs_dir, &hash);
+    let (mut dims, mut thumb, mut sharp) = (None, None, None);
+    if kind == MediaKind::Image {
+        if let Some(b) = &bytes {
+            if let Ok(t) = thumbs::make_thumb(b, meta.orientation, &thumb_file) {
+                dims = Some((t.width, t.height));
+                // Imágenes pequeñas (stickers, iconos): no se juzga la nitidez.
+                if t.width.min(t.height) >= 300 {
+                    sharp = Some(t.sharpness);
                 }
+                thumb = Some(thumb_file.to_string_lossy().into_owned());
             }
-            let (photo_id, dup) =
-                catalog.upsert_photo_ex(&hash, kind, &meta, dims, thumb.as_deref(), sharp, refresh)?;
-            if dup && existing.as_ref().and_then(|f| f.photo_id) != Some(photo_id) {
+        }
+    }
+    Prepared::Read { size, mtime_ns, hash, kind, meta, dims, thumb, sharp }
+}
+
+fn store(
+    catalog: &Catalog,
+    volume_id: i64,
+    rel: &str,
+    existing: Option<&crate::catalog::FileRow>,
+    prep: Prepared,
+    gen: i64,
+    report: &mut ScanReport,
+) -> Result<()> {
+    match prep {
+        Prepared::Unchanged(id) => {
+            catalog.touch_file(id, gen)?;
+            report.unchanged += 1;
+        }
+        Prepared::Unreadable { size, mtime_ns, error } => {
+            report.unreadable += 1;
+            catalog.upsert_file(volume_id, rel, size, mtime_ns, None, "unreadable", Some(&error), gen)?;
+        }
+        Prepared::Read { size, mtime_ns, hash, kind, meta, dims, thumb, sharp } => {
+            // Archivo ya conocido que se vuelve a leer: su fecha nueva sustituye a la anterior.
+            let refresh = existing.is_some();
+            let (photo_id, dup) = catalog.upsert_photo_ex(&hash, kind, &meta, dims, thumb.as_deref(), sharp, refresh)?;
+            if dup && existing.and_then(|f| f.photo_id) != Some(photo_id) {
                 report.duplicates += 1;
             } else if existing.is_some() {
                 report.updated += 1;
@@ -291,10 +380,6 @@ fn process_file(
                 report.added += 1;
             }
             catalog.upsert_file(volume_id, rel, size, mtime_ns, Some(photo_id), "ok", None, gen)?;
-        }
-        Err(e) => {
-            report.unreadable += 1;
-            catalog.upsert_file(volume_id, rel, size, mtime_ns, None, "unreadable", Some(&e.to_string()), gen)?;
         }
     }
     Ok(())

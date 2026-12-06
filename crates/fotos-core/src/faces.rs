@@ -58,7 +58,11 @@ fn terr(e: impl std::fmt::Display) -> crate::Error {
 pub fn open_for_faces(path: &std::path::Path) -> Option<DynamicImage> {
     let bytes = std::fs::read(path).ok()?;
     let meta = crate::metadata::read_meta(&bytes, "", std::time::SystemTime::UNIX_EPOCH);
-    let img = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?.decode().ok()?;
+    // JPEG: se decodifica ya reducido (mucho más rápido que entero).
+    let img = match crate::thumbs::decode_jpeg_reduced(&bytes, 1600) {
+        Some((img, _, _)) => img,
+        None => image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?.decode().ok()?,
+    };
     let img = crate::thumbs::apply_orientation(img, meta.orientation);
     Some(if img.width().max(img.height()) > 1600 { img.resize(1600, 1600, image::imageops::FilterType::Triangle) } else { img })
 }

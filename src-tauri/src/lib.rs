@@ -29,6 +29,9 @@ struct AppState {
     /// Copia en Telegram (subida o restauración) en marcha, y su cancelación.
     tg_running: Arc<AtomicBool>,
     tg_cancel: Arc<AtomicBool>,
+    /// Copia en MEGA (subida o restauración) en marcha, y su cancelación.
+    mega_running: Arc<AtomicBool>,
+    mega_cancel: Arc<AtomicBool>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -1023,6 +1026,132 @@ fn tg_restore_start(app: AppHandle, state: State<AppState>, dest: Option<String>
     Ok(())
 }
 
+// ---------- copia cifrada en MEGA (20 GB gratis; se cifra en la app antes de subir) ----------
+
+use fotos_core::mega as mg;
+
+#[tauri::command(async)]
+fn mega_login(state: State<'_, AppState>, email: String, password: String, mfa: Option<String>) -> CmdResult<mg::LoginInfo> {
+    if state.mega_running.load(Ordering::Relaxed) {
+        return Err("Espera a que termine la copia en MEGA.".into());
+    }
+    mg::login(&state.data_dir, &email, &password, mfa.as_deref()).map_err(err)
+}
+
+#[tauri::command(async)]
+fn mega_setup(state: State<'_, AppState>, password: String, auto: bool) -> CmdResult<()> {
+    mg::setup(&state.data_dir, &password, auto).map_err(err)
+}
+
+#[derive(Serialize)]
+struct MegaStatus {
+    #[serde(flatten)]
+    status: mg::Status,
+    running: bool,
+}
+
+#[tauri::command(async)]
+fn mega_status(state: State<'_, AppState>) -> CmdResult<MegaStatus> {
+    let cat = Catalog::open(&paths::catalog_path(&state.data_dir)).map_err(err)?;
+    Ok(MegaStatus { status: mg::status(&cat, &state.data_dir).map_err(err)?, running: state.mega_running.load(Ordering::Relaxed) })
+}
+
+#[tauri::command]
+fn mega_set_auto(state: State<AppState>, auto: bool) -> CmdResult<()> {
+    mg::set_auto(&state.data_dir, auto).map_err(err)
+}
+
+#[tauri::command(async)]
+fn mega_forget(state: State<'_, AppState>) -> CmdResult<()> {
+    if state.mega_running.load(Ordering::Relaxed) {
+        return Err("Espera a que termine la copia en MEGA.".into());
+    }
+    mg::forget(&state.data_dir).map_err(err)
+}
+
+#[tauri::command]
+fn mega_cancel(state: State<AppState>) {
+    state.mega_cancel.store(true, Ordering::SeqCst);
+}
+
+#[derive(Clone, Serialize)]
+struct MegaDone {
+    kind: &'static str,
+    quiet: bool,
+    upload: Option<mg::UploadReport>,
+    restore: Option<mg::RestoreReport>,
+    error: Option<String>,
+}
+
+/// Sube, cifrado, lo que falte en MEGA. Va en segundo plano y no bloquea el
+/// resto de la app. Los originales solo se leen.
+#[tauri::command]
+fn mega_upload_start(app: AppHandle, state: State<AppState>, quiet: bool) -> CmdResult<()> {
+    if state.mega_running.swap(true, Ordering::SeqCst) {
+        return Err("La copia en MEGA ya está en marcha.".into());
+    }
+    state.mega_cancel.store(false, Ordering::SeqCst);
+    let data_dir = state.data_dir.clone();
+    let running = state.mega_running.clone();
+    let cancel = state.mega_cancel.clone();
+    std::thread::spawn(move || {
+        let r = Catalog::open(&paths::catalog_path(&data_dir)).and_then(|cat| {
+            mg::upload(&cat, &data_dir, &cancel, &|p| {
+                let _ = app.emit("mega-progress", (p, "upload", quiet));
+            })
+        });
+        running.store(false, Ordering::SeqCst);
+        let (upload, error) = match r {
+            Ok(r) => (Some(r), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        let _ = app.emit("mega-done", MegaDone { kind: "upload", quiet, upload, restore: None, error });
+    });
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn mega_restore_plan(state: State<'_, AppState>) -> CmdResult<mg::RestorePlan> {
+    let cat = Catalog::open(&paths::catalog_path(&state.data_dir)).map_err(err)?;
+    mg::restore_plan(&cat, &state.data_dir).map_err(err)
+}
+
+/// Descarga y descifra en `dest` (o, en el teléfono, en Imágenes) lo que falte.
+#[tauri::command]
+fn mega_restore_start(app: AppHandle, state: State<AppState>, dest: Option<String>, all: bool) -> CmdResult<()> {
+    let dest = match dest {
+        Some(d) => PathBuf::from(d),
+        None => state
+            .volumes
+            .connected()
+            .into_iter()
+            .find(|v| !v.removable)
+            .map(|v| v.mount_root.join("Pictures"))
+            .ok_or("No encuentro dónde guardar las fotos.")?,
+    };
+    if state.mega_running.swap(true, Ordering::SeqCst) {
+        return Err("La copia en MEGA ya está en marcha. Espera a que termine.".into());
+    }
+    state.mega_cancel.store(false, Ordering::SeqCst);
+    let data_dir = state.data_dir.clone();
+    let running = state.mega_running.clone();
+    let cancel = state.mega_cancel.clone();
+    std::thread::spawn(move || {
+        let r = Catalog::open(&paths::catalog_path(&data_dir)).and_then(|cat| {
+            mg::restore(&cat, &data_dir, &dest, all, &cancel, &|p| {
+                let _ = app.emit("mega-progress", (p, "restore", false));
+            })
+        });
+        running.store(false, Ordering::SeqCst);
+        let (restore, error) = match r {
+            Ok(r) => (Some(r), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        let _ = app.emit("mega-done", MegaDone { kind: "restore", quiet: false, upload: None, restore, error });
+    });
+    Ok(())
+}
+
 // ---------- pasar fotos del teléfono al ordenador ----------
 
 #[derive(Serialize)]
@@ -1769,6 +1898,8 @@ pub fn run() {
                 faces_running: Arc::new(AtomicBool::new(false)),
                 tg_running: Arc::new(AtomicBool::new(false)),
                 tg_cancel: Arc::new(AtomicBool::new(false)),
+                mega_running: Arc::new(AtomicBool::new(false)),
+                mega_cancel: Arc::new(AtomicBool::new(false)),
             });
             Ok(())
         })
@@ -1850,6 +1981,15 @@ pub fn run() {
             tg_upload_start,
             tg_restore_plan,
             tg_restore_start,
+            mega_login,
+            mega_setup,
+            mega_status,
+            mega_set_auto,
+            mega_forget,
+            mega_cancel,
+            mega_upload_start,
+            mega_restore_plan,
+            mega_restore_start,
             receive_start,
             receive_stop,
             find_computers,

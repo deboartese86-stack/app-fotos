@@ -14,6 +14,8 @@ struct AppState {
     catalog: Mutex<Catalog>,
     volumes: Arc<SystemVolumes>,
     scanning: Arc<AtomicBool>,
+    /// El escaneo en curso es la búsqueda automática de fotos nuevas (sin barra).
+    quiet_scan: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     /// Carpeta privada abierta (se cierra al salir de la app o con «Cerrar»).
     private_open: AtomicBool,
@@ -50,7 +52,7 @@ fn overview(state: State<AppState>) -> CmdResult<Overview> {
     Ok(Overview {
         volumes: cat.volumes().map_err(err)?,
         unreadable: cat.unreadable().map_err(err)?,
-        scanning: state.scanning.load(Ordering::Relaxed),
+        scanning: state.scanning.load(Ordering::Relaxed) && !state.quiet_scan.load(Ordering::Relaxed),
         data_dir: state.data_dir.to_string_lossy().into_owned(),
     })
 }
@@ -283,26 +285,51 @@ fn check_drives(state: State<AppState>) -> CmdResult<DriveCheck> {
 struct ScanDone {
     reports: Vec<ScanReport>,
     error: Option<String>,
+    /// Búsqueda automática: la interfaz solo avisa si hay fotos nuevas.
+    quiet: bool,
 }
 
-fn start_scan(app: AppHandle, state: &AppState, folders: Vec<PathBuf>) -> CmdResult<()> {
+fn start_scan(app: AppHandle, state: &AppState, folders: Vec<PathBuf>, quiet: bool) -> CmdResult<()> {
+    if !quiet && state.scanning.load(Ordering::SeqCst) && state.quiet_scan.load(Ordering::SeqCst) {
+        // Lo pide el usuario mientras corre la búsqueda automática: se para
+        // esa (se repetirá más tarde) y se hace lo que ha pedido.
+        state.cancel.store(true, Ordering::SeqCst);
+        for _ in 0..200 {
+            if !state.scanning.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     if state.scanning.swap(true, Ordering::SeqCst) {
+        if quiet {
+            return Ok(());
+        }
         return Err("Ya hay un escaneo en curso.".into());
     }
+    state.quiet_scan.store(quiet, Ordering::SeqCst);
     state.cancel.store(false, Ordering::SeqCst);
     let data_dir = state.data_dir.clone();
     let volumes = state.volumes.clone();
     let scanning = state.scanning.clone();
+    let quiet_flag = state.quiet_scan.clone();
     let cancel = state.cancel.clone();
     std::thread::spawn(move || {
-        let mut done = ScanDone { reports: vec![], error: None };
+        let mut done = ScanDone { reports: vec![], error: None, quiet };
         // Conexión propia para no bloquear la interfaz durante el escaneo.
         match Catalog::open(&paths::catalog_path(&data_dir)) {
             Ok(cat) => {
                 let opts = ScanOptions { thumbs_dir: paths::thumbs_dir(&data_dir) };
                 for folder in folders {
+                    // El progreso se manda a la pantalla como mucho ~8 veces por
+                    // segundo: mandarlo por cada archivo frenaba mucho la app.
+                    let mut last: Option<std::time::Instant> = None;
                     let r = scan(&cat, volumes.as_ref(), &folder, &opts, &cancel, |p| {
-                        let _ = app.emit("scan-progress", p);
+                        let due = last.map_or(true, |t| t.elapsed() >= std::time::Duration::from_millis(120));
+                        if !quiet && (due || p.current.is_empty()) {
+                            let _ = app.emit("scan-progress", p);
+                            last = Some(std::time::Instant::now());
+                        }
                     });
                     match r {
                         Ok(rep) => {
@@ -321,6 +348,7 @@ fn start_scan(app: AppHandle, state: &AppState, folders: Vec<PathBuf>) -> CmdRes
             }
             Err(e) => done.error = Some(e.to_string()),
         }
+        quiet_flag.store(false, Ordering::SeqCst);
         scanning.store(false, Ordering::SeqCst);
         let _ = app.emit("scan-done", done);
     });
@@ -334,7 +362,7 @@ fn add_folder(app: AppHandle, state: State<AppState>, path: String) -> CmdResult
     if !p.is_dir() {
         return Err(format!("No se encuentra la carpeta {path}"));
     }
-    start_scan(app, &state, vec![p])
+    start_scan(app, &state, vec![p], false)
 }
 
 /// Vuelve a escanear las carpetas ya añadidas de una unidad (solo cambia lo nuevo).
@@ -352,7 +380,38 @@ fn rescan_volume(app: AppHandle, state: State<AppState>, volume_id: i64) -> CmdR
     if folders.is_empty() {
         return Err("La unidad no está conectada.".into());
     }
-    start_scan(app, &state, folders)
+    start_scan(app, &state, folders, false)
+}
+
+/// Busca fotos nuevas, sin molestar, en todas las carpetas ya añadidas de las
+/// unidades conectadas. Solo lee lo que cambió: lo demás se salta.
+#[tauri::command]
+fn auto_scan(app: AppHandle, state: State<AppState>) -> CmdResult<bool> {
+    if state.scanning.load(Ordering::SeqCst) {
+        return Ok(false);
+    }
+    let folders = {
+        let cat = state.catalog.lock().unwrap();
+        let mut v = Vec::new();
+        for vol in cat.volumes().map_err(err)?.into_iter().filter(|v| v.connected) {
+            v.extend(cat.sources_of_volume(vol.id).map_err(err)?);
+        }
+        v
+    };
+    let mut folders: Vec<PathBuf> = folders.into_iter().filter(|p| p.is_dir()).collect();
+    // Si se añadió una carpeta y también una de sus subcarpetas, basta con la de arriba.
+    folders.sort();
+    folders.dedup();
+    let tops: Vec<PathBuf> = folders
+        .iter()
+        .filter(|f| !folders.iter().any(|o| o != *f && f.starts_with(o)))
+        .cloned()
+        .collect();
+    if tops.is_empty() {
+        return Ok(false);
+    }
+    start_scan(app, &state, tops, true)?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -1000,7 +1059,7 @@ fn save_edited_copy(app: AppHandle, state: State<AppState>, request: tauri::ipc:
     };
     let dest = fotos_core::edit::save_copy(&original, jpeg).map_err(err)?;
     if let Some(dir) = dest.parent() {
-        let _ = start_scan(app, &state, vec![dir.to_path_buf()]);
+        let _ = start_scan(app, &state, vec![dir.to_path_buf()], false);
     }
     Ok(dest.to_string_lossy().into_owned())
 }
@@ -1477,6 +1536,7 @@ pub fn run() {
                 catalog: Mutex::new(catalog),
                 volumes: Arc::new(SystemVolumes),
                 scanning: Arc::new(AtomicBool::new(false)),
+                quiet_scan: Arc::new(AtomicBool::new(false)),
                 cancel: Arc::new(AtomicBool::new(false)),
                 private_open: AtomicBool::new(false),
                 pin_fails: Mutex::new((0, None)),
@@ -1511,6 +1571,7 @@ pub fn run() {
             check_drives,
             add_folder,
             rescan_volume,
+            auto_scan,
             cancel_scan,
             reveal,
             original_path,

@@ -260,5 +260,8 @@ fn is_hidden_or_system(path: &Path) -> bool {
             || s.eq_ignore_ascii_case("$RECYCLE.BIN")
             || s.eq_ignore_ascii_case("System Volume Information")
             || s.eq_ignore_ascii_case(".thumbnails")
+            // Las copias de seguridad que hace la propia app no son fotos nuevas
+            // (si se quieren ver, se puede añadir esa carpeta directamente).
+            || s.eq_ignore_ascii_case(crate::backup::DIR)
     })
 }

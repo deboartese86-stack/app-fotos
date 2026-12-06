@@ -5,7 +5,7 @@
 //! En el destino se guarda una lista de lo ya copiado (`.appfotos-copia`), así
 //! la siguiente vez solo se copia lo nuevo.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -58,21 +58,38 @@ struct Item {
     name: String,
 }
 
-fn read_manifest(root: &Path) -> HashSet<String> {
+/// Lista de lo ya copiado: huella → dónde quedó (relativo a la carpeta de la copia).
+fn read_manifest(root: &Path) -> HashMap<String, String> {
     fs::read_to_string(root.join(MANIFEST))
-        .map(|s| s.lines().filter_map(|l| l.split('\t').next()).map(str::to_string).collect())
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| {
+                    let (h, rel) = l.split_once('\t').unwrap_or((l, ""));
+                    (!h.is_empty()).then(|| (h.to_string(), rel.to_string()))
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 fn collect(cat: &Catalog, dest: &Path) -> Result<(Vec<Item>, BackupPlan, PathBuf)> {
     let root = dest.join(DIR);
     let done = read_manifest(&root);
+    // Solo cuenta como copiada si el archivo sigue en la copia: si alguien lo
+    // borró del pendrive, se vuelve a copiar.
+    let is_done = |hash: &str| {
+        done.get(hash).is_some_and(|rel| !rel.is_empty() && root.join(rel).is_file())
+    };
     let mut plan = BackupPlan { dest: root.to_string_lossy().into_owned(), ..Default::default() };
     let mut items = Vec::new();
     let mut photos: Vec<PhotoRow> = cat.timeline(None)?;
     photos.extend(cat.private_timeline()?);
+    let mut seen = std::collections::HashSet::new();
     for p in photos {
-        if done.contains(&p.hash) {
+        if !seen.insert(p.hash.clone()) {
+            continue;
+        }
+        if is_done(&p.hash) {
             plan.already += 1;
             continue;
         }
@@ -149,10 +166,22 @@ pub fn run(
             Ok(rel) => {
                 writeln!(manifest, "{}\t{}", it.hash, rel)?;
                 rep.copied += 1;
+                if rep.copied % 50 == 0 {
+                    let _ = manifest.sync_data();
+                }
             }
-            Err(e) => rep.failed.push((it.src.to_string_lossy().into_owned(), e)),
+            Err(e) => {
+                // Si se ha desconectado el destino, no tiene sentido seguir.
+                let gone = !root.is_dir();
+                rep.failed.push((it.src.to_string_lossy().into_owned(), e));
+                if gone {
+                    rep.failed.last_mut().unwrap().1 = "Se ha desconectado la unidad de destino.".into();
+                    break;
+                }
+            }
         }
     }
+    let _ = manifest.sync_all();
     on_progress(&BackupProgress { done: total, total, current: String::new() });
     Ok(rep)
 }
@@ -180,7 +209,7 @@ fn copy_one(it: &Item, root: &Path) -> std::result::Result<String, String> {
         let _ = fs::remove_file(&tmp);
         m
     };
-    fs::copy(&it.src, &tmp).map_err(|x| fail(x.to_string()))?;
+    fs::copy(&it.src, &tmp).map_err(|x| fail(friendly(&x, it.size)))?;
     let h = hash_file(&tmp).map_err(|x| fail(x.to_string()))?;
     if h.to_hex().as_str() != it.hash || fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0) != it.size {
         return Err(fail("La copia no coincide con el original.".into()));
@@ -190,6 +219,146 @@ fn copy_one(it: &Item, root: &Path) -> std::result::Result<String, String> {
     }
     fs::rename(&tmp, &dest).map_err(|x| fail(x.to_string()))?;
     Ok(format!("{}/{}", it.sub, name))
+}
+
+/// Mensaje de error comprensible para los fallos más típicos al copiar.
+fn friendly(e: &std::io::Error, size: u64) -> String {
+    const FAT32_MAX: u64 = 4 * 1024 * 1024 * 1024 - 1;
+    if size > FAT32_MAX && !matches!(e.raw_os_error(), Some(28 | 39 | 112)) {
+        return "Pesa más de 4 GB y la unidad (FAT32) no admite archivos tan grandes.".into();
+    }
+    match e.raw_os_error() {
+        Some(28 | 39 | 112) => "No queda espacio en la unidad de destino.".into(),
+        _ => e.to_string(),
+    }
+}
+
+// ---------- copia automática ----------
+
+/// Destino de copia automática: una carpeta de una unidad concreta (se
+/// reconoce la unidad aunque cambie de letra).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AutoTarget {
+    /// Clave estable de la unidad (ver `volume::VolumeInfo::key`).
+    pub key: String,
+    /// Carpeta elegida, relativa a la raíz de la unidad («» = la raíz).
+    pub rel: String,
+    /// Nombre de la unidad para mostrarlo.
+    pub label: String,
+    /// Fecha y hora de la última copia terminada (ISO), si la hay.
+    pub last: Option<String>,
+    /// Cuántas fotos se copiaron la última vez.
+    pub last_copied: usize,
+}
+
+const AUTO_META: &str = "backup_auto";
+
+/// Fecha y hora local actual, p. ej. `2026-12-06T11:40:00`.
+pub fn now_iso() -> String {
+    chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+pub fn auto_targets(cat: &Catalog) -> Result<Vec<AutoTarget>> {
+    let raw = cat.meta_get(AUTO_META)?.unwrap_or_default();
+    Ok(raw
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.len() >= 3 && !f[0].is_empty()).then(|| AutoTarget {
+                key: f[0].into(),
+                rel: f[1].into(),
+                label: f[2].into(),
+                last: f.get(3).filter(|x| !x.is_empty()).map(|x| x.to_string()),
+                last_copied: f.get(4).and_then(|x| x.parse().ok()).unwrap_or(0),
+            })
+        })
+        .collect())
+}
+
+fn save_targets(cat: &Catalog, list: &[AutoTarget]) -> Result<()> {
+    let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+    let raw: Vec<String> = list
+        .iter()
+        .map(|t| {
+            format!(
+                "{}\t{}\t{}\t{}\t{}",
+                clean(&t.key),
+                clean(&t.rel),
+                clean(&t.label),
+                t.last.as_deref().unwrap_or(""),
+                t.last_copied
+            )
+        })
+        .collect();
+    cat.meta_set(AUTO_META, (!raw.is_empty()).then(|| raw.join("\n")).as_deref())
+}
+
+/// Ruta relativa a la raíz de la unidad, con «/».
+fn rel_in_volume(vol: &crate::volume::VolumeInfo, dest: &Path) -> Option<String> {
+    let rel = dest.strip_prefix(&vol.mount_root).ok()?;
+    Some(
+        rel.components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+/// Activa o desactiva la copia automática a `dest` (en la unidad `vol`).
+pub fn set_auto(cat: &Catalog, vol: &crate::volume::VolumeInfo, dest: &Path, on: bool) -> Result<()> {
+    let rel = rel_in_volume(vol, dest)
+        .ok_or_else(|| crate::Error::Other("La carpeta no está en esa unidad.".into()))?;
+    let mut list = auto_targets(cat)?;
+    let pos = list.iter().position(|t| t.key == vol.key && t.rel == rel);
+    match (on, pos) {
+        (true, None) => list.push(AutoTarget {
+            key: vol.key.clone(),
+            rel,
+            label: vol.label.clone(),
+            last: None,
+            last_copied: 0,
+        }),
+        (true, Some(i)) => list[i].label = vol.label.clone(),
+        (false, Some(i)) => {
+            list.remove(i);
+        }
+        (false, None) => {}
+    }
+    save_targets(cat, &list)
+}
+
+/// Quita un destino automático por su unidad y carpeta.
+pub fn remove_auto(cat: &Catalog, key: &str, rel: &str) -> Result<()> {
+    let mut list = auto_targets(cat)?;
+    list.retain(|t| !(t.key == key && t.rel == rel));
+    save_targets(cat, &list)
+}
+
+/// Apunta que se terminó una copia a ese destino.
+pub fn mark_auto_done(cat: &Catalog, key: &str, rel: &str, when: &str, copied: usize) -> Result<()> {
+    let mut list = auto_targets(cat)?;
+    for t in list.iter_mut().filter(|t| t.key == key && t.rel == rel) {
+        t.last = Some(when.to_string());
+        t.last_copied = copied;
+    }
+    save_targets(cat, &list)
+}
+
+/// ¿Es `dest` (dentro de `vol`) un destino automático? Devuelve (clave, carpeta).
+pub fn auto_target_for(cat: &Catalog, vol: &crate::volume::VolumeInfo, dest: &Path) -> Result<Option<(String, String)>> {
+    let Some(rel) = rel_in_volume(vol, dest) else { return Ok(None) };
+    Ok(auto_targets(cat)?
+        .into_iter()
+        .find(|t| t.key == vol.key && t.rel == rel)
+        .map(|t| (t.key, t.rel)))
+}
+
+/// Carpeta real de un destino automático si su unidad está conectada ahora
+/// (aunque tenga otra letra) y la carpeta existe.
+pub fn auto_dest(t: &AutoTarget, present: &[crate::volume::VolumeInfo]) -> Option<PathBuf> {
+    let vol = present.iter().find(|v| v.key == t.key)?;
+    let dest = if t.rel.is_empty() { vol.mount_root.clone() } else { crate::paths::from_rel(&vol.mount_root, &t.rel) };
+    dest.is_dir().then_some(dest)
 }
 
 /// Exporta fotos elegidas (p. ej. un álbum) COPIÁNDOLAS a `dest/<nombre>`.

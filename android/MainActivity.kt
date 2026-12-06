@@ -199,4 +199,20 @@ class AppFotosBridge(private val act: MainActivity) {
     val paths = Array(arr.length()) { arr.getString(it) }
     MediaScannerConnection.scanFile(act, paths, null, null)
   }
+
+  /** Presentación: que la pantalla no se apague y ocultar las barras del teléfono. */
+  @JavascriptInterface
+  fun presentation(on: Boolean) {
+    act.runOnUiThread {
+      val flag = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+      if (on) act.window.addFlags(flag) else act.window.clearFlags(flag)
+      val c = androidx.core.view.WindowInsetsControllerCompat(act.window, act.window.decorView)
+      if (on) {
+        c.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        c.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+      } else {
+        c.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+      }
+    }
+  }
 }

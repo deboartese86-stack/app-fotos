@@ -2201,7 +2201,19 @@ function renderPersons(v) {
       el("div", { class: "cards persons" }, shown.map(personCard)));
   }
   if (hidden.length) {
-    v.append(el("h2", { class: "tools-sub" }, "Ocultas"), el("div", { class: "cards persons" }, hidden.map(personCard)));
+    // Plegadas: solo se ven si el usuario pulsa «Ocultas».
+    const open = !!S.showHiddenPersons;
+    const list = el("div", { class: "cards persons", hidden: !open }, open ? hidden.map(personCard) : []);
+    const head = el("button", { class: "hidden-toggle", "aria-expanded": String(open), onclick: () => {
+      S.showHiddenPersons = !S.showHiddenPersons;
+      const now = S.showHiddenPersons;
+      if (now && !list.children.length) list.append(...hidden.map(personCard));
+      list.hidden = !now;
+      head.setAttribute("aria-expanded", String(now));
+      arrow.textContent = now ? "▾" : "▸";
+    } }, el("span", { class: "arrow" }, open ? "▾" : "▸"), ` Ocultas (${hidden.length})`);
+    const arrow = head.querySelector(".arrow");
+    v.append(head, list);
   }
 }
 async function newPerson() {

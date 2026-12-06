@@ -176,3 +176,44 @@ pub fn dhash(img: &DynamicImage) -> i64 {
     }
     h as i64
 }
+
+/// Segunda «huella» visual de 64 bits (pHash, con la transformada del coseno).
+/// Aguanta mejor que `dhash` la compresión, el cambio de tamaño y retoques de
+/// brillo, así que sirve para reconocer la misma foto guardada de otra forma
+/// (la copia de WhatsApp, la de Google Fotos…). Se usan las dos juntas para no
+/// confundir fotos distintas.
+pub fn phash(img: &DynamicImage) -> i64 {
+    const N: usize = 32;
+    let g = img.resize_exact(N as u32, N as u32, image::imageops::FilterType::Triangle).to_luma8();
+    let px: Vec<f64> = g.pixels().map(|p| p[0] as f64).collect();
+    // Tabla de cosenos: solo hacen falta las 8 primeras frecuencias.
+    let mut cos = [[0f64; N]; 8];
+    for (u, row) in cos.iter_mut().enumerate() {
+        for (x, c) in row.iter_mut().enumerate() {
+            *c = (std::f64::consts::PI * u as f64 * (2 * x + 1) as f64 / (2 * N) as f64).cos();
+        }
+    }
+    // Primero por filas (8 frecuencias × 32 filas), luego por columnas.
+    let mut rows = [[0f64; 8]; N];
+    for y in 0..N {
+        for u in 0..8 {
+            rows[y][u] = (0..N).map(|x| px[y * N + x] * cos[u][x]).sum();
+        }
+    }
+    let mut coef = [0f64; 64];
+    for v in 0..8 {
+        for u in 0..8 {
+            coef[v * 8 + u] = (0..N).map(|y| rows[y][u] * cos[v][y]).sum();
+        }
+    }
+    // Mediana sin el término constante (el brillo medio).
+    let mut s: Vec<f64> = coef[1..].to_vec();
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let med = s[s.len() / 2];
+    let mut h: u64 = 0;
+    for c in coef.iter() {
+        h = (h << 1) | (*c > med) as u64;
+    }
+    // Nunca 0: 0 significa «no se pudo calcular».
+    (h | 1) as i64
+}

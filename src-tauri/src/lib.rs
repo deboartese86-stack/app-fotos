@@ -246,10 +246,11 @@ fn review(state: State<AppState>) -> CmdResult<Review> {
     })
 }
 
-/// Ráfagas de fotos casi iguales (la más nítida primero).
+/// Fotos casi iguales: otras versiones de la misma foto (la de mejor calidad
+/// primero) y ráfagas (la más nítida primero). Solo propone, nunca borra.
 #[tauri::command]
-fn similar(state: State<AppState>) -> CmdResult<Vec<Vec<i64>>> {
-    state.catalog.lock().unwrap().similar_groups(90, 10).map_err(err)
+fn similar(state: State<AppState>) -> CmdResult<Vec<fotos_core::catalog::SimilarGroup>> {
+    state.catalog.lock().unwrap().similar().map_err(err)
 }
 
 #[tauri::command]
@@ -1447,6 +1448,28 @@ fn content_start(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
     std::thread::spawn(move || {
         let work = || -> Result<(), String> {
             let cat = Catalog::open(&paths::catalog_path(&data_dir)).map_err(err)?;
+            // Primero las huellas para encontrar fotos parecidas: son rápidas y no
+            // dependen del modelo de contenido.
+            loop {
+                let batch = cat.photos_without_dhash(64).map_err(err)?;
+                if batch.is_empty() {
+                    break;
+                }
+                while busy.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                for (id, thumb) in batch {
+                    let (d, p) = guarded(|| {
+                        image::open(&thumb)
+                            .map(|i| (fotos_core::thumbs::dhash(&i), fotos_core::thumbs::phash(&i)))
+                            .unwrap_or((0, 0))
+                    })
+                    .unwrap_or((0, 0));
+                    cat.set_hashes(id, d, p).map_err(err)?;
+                }
+                // Pausa corta: en el móvil no se nota mientras se usa la app.
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             let mut tagger: Option<fotos_core::content::Tagger> = None;
             loop {
                 while busy.load(Ordering::SeqCst) {
@@ -1472,17 +1495,6 @@ fn content_start(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
                 std::thread::sleep(std::time::Duration::from_millis(30));
                 if let Ok((done, total)) = cat.content_progress() {
                     let _ = app.emit("content-progress", ContentStatus { done, total, running: true });
-                }
-            }
-            // Huellas para encontrar fotos parecidas.
-            loop {
-                let batch = cat.photos_without_dhash(64).map_err(err)?;
-                if batch.is_empty() {
-                    break;
-                }
-                for (id, thumb) in batch {
-                    let h = guarded(|| image::open(&thumb).map(|i| fotos_core::thumbs::dhash(&i)).unwrap_or(0)).unwrap_or(0);
-                    cat.set_dhash(id, h).map_err(err)?;
                 }
             }
             Ok(())

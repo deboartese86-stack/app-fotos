@@ -1327,10 +1327,11 @@ impl Catalog {
 
     // ---------- fotos parecidas ----------
 
-    /// Fotos con miniatura a las que aún no se ha calculado la «huella» visual.
+    /// Fotos con miniatura a las que aún no se han calculado las «huellas» visuales.
     pub fn photos_without_dhash(&self, limit: usize) -> Result<Vec<(i64, String)>> {
         let mut st = self.conn.prepare(
-            "SELECT id, thumb FROM photos WHERE kind = 'image' AND thumb IS NOT NULL AND dhash IS NULL ORDER BY id DESC LIMIT ?1",
+            "SELECT id, thumb FROM photos WHERE kind = 'image' AND thumb IS NOT NULL AND (dhash IS NULL OR phash IS NULL)
+             ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = st.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -1341,51 +1342,69 @@ impl Catalog {
         Ok(())
     }
 
-    /// Grupos de fotos casi iguales (ráfagas): hechas con menos de `max_gap`
-    /// segundos de diferencia y con huellas parecidas. Cada grupo va con la foto
-    /// más nítida primero.
+    /// Guarda las dos huellas de una foto (0 = no se pudo calcular).
+    pub fn set_hashes(&self, id: i64, dhash: i64, phash: i64) -> Result<()> {
+        self.conn.execute("UPDATE photos SET dhash = ?2, phash = ?3 WHERE id = ?1", params![id, dhash, phash])?;
+        Ok(())
+    }
+
+    /// Solo las ráfagas (compatibilidad): ver [`Catalog::similar`].
     pub fn similar_groups(&self, max_gap: i64, max_dist: u32) -> Result<Vec<Vec<i64>>> {
+        let rows = self.similar_rows()?;
+        Ok(bursts(&rows, max_gap, max_dist))
+    }
+
+    /// Todas las fotos casi iguales, para «Revisar > Parecidas»:
+    /// 1. **Otras versiones** de la misma foto, sin importar cuándo se
+    ///    guardaron: la copia reducida de WhatsApp, la comprimida de Google
+    ///    Fotos, una editada o pasada a otro formato. La de mejor calidad va
+    ///    primero.
+    /// 2. **Ráfagas**: fotos casi iguales hechas en pocos segundos. La más
+    ///    nítida va primero.
+    ///
+    /// Solo propone: nunca une ni borra nada.
+    pub fn similar(&self) -> Result<Vec<SimilarGroup>> {
+        let rows = self.similar_rows()?;
+        let versions = versions(&rows);
+        let used: std::collections::HashSet<i64> = versions.iter().flatten().copied().collect();
+        let rest: Vec<SimRow> = rows.iter().filter(|r| !used.contains(&r.id)).cloned().collect();
+        let mut out: Vec<SimilarGroup> =
+            versions.into_iter().map(|ids| SimilarGroup { kind: "version".into(), ids }).collect();
+        out.extend(bursts(&rest, 90, 10).into_iter().map(|ids| SimilarGroup { kind: "burst".into(), ids }));
+        Ok(out)
+    }
+
+    fn similar_rows(&self) -> Result<Vec<SimRow>> {
         let mut st = self.conn.prepare(
-            "SELECT p.id, COALESCE(p.user_taken_at, p.taken_at), p.dhash, COALESCE(p.sharpness, 0)
+            "SELECT p.id, COALESCE(p.user_taken_at, p.taken_at),
+                    CASE WHEN p.user_taken_at IS NOT NULL THEN 'manual' ELSE p.date_source END,
+                    p.dhash, COALESCE(p.phash, 0), COALESCE(p.sharpness, 0),
+                    COALESCE(p.width, 0), COALESCE(p.height, 0),
+                    (SELECT MAX(f.size) FROM files f WHERE f.photo_id = p.id AND f.status = 'ok')
              FROM photos p
-             WHERE p.kind = 'image' AND p.dhash IS NOT NULL AND p.private = 0 AND p.similar_ok = 0
+             WHERE p.kind = 'image' AND p.dhash IS NOT NULL AND p.dhash != 0 AND p.private = 0 AND p.similar_ok = 0
                AND EXISTS (SELECT 1 FROM files f WHERE f.photo_id = p.id AND f.status = 'ok')
-               AND COALESCE(p.user_taken_at, p.taken_at) IS NOT NULL
              ORDER BY COALESCE(p.user_taken_at, p.taken_at), p.id",
         )?;
-        let rows: Vec<(i64, i64, i64, f64)> = st
+        let rows = st
             .query_map([], |r| {
-                let d: String = r.get(1)?;
-                let t = chrono::NaiveDateTime::parse_from_str(&d, "%Y-%m-%dT%H:%M:%S").map(|x| x.and_utc().timestamp()).unwrap_or(i64::MIN / 2);
-                Ok((r.get(0)?, t, r.get(2)?, r.get(3)?))
+                let d: Option<String> = r.get(1)?;
+                let t = d.and_then(|d| chrono::NaiveDateTime::parse_from_str(&d, "%Y-%m-%dT%H:%M:%S").ok().map(|x| x.and_utc().timestamp()));
+                let src: String = r.get(2)?;
+                Ok(SimRow {
+                    id: r.get(0)?,
+                    time: t,
+                    exact_date: t.is_some() && matches!(src.as_str(), "exif" | "google" | "manual"),
+                    dhash: r.get(3)?,
+                    phash: r.get(4)?,
+                    sharpness: r.get(5)?,
+                    width: r.get(6)?,
+                    height: r.get(7)?,
+                    size: r.get::<_, Option<i64>>(8)?.unwrap_or(0),
+                })
             })?
             .collect::<std::result::Result<_, _>>()?;
-        let mut groups: Vec<Vec<(i64, f64)>> = Vec::new();
-        let mut cur: Vec<(i64, i64, i64, f64)> = Vec::new();
-        let flush = |cur: &mut Vec<(i64, i64, i64, f64)>, groups: &mut Vec<Vec<(i64, f64)>>| {
-            if cur.len() >= 2 {
-                groups.push(cur.iter().map(|x| (x.0, x.3)).collect());
-            }
-            cur.clear();
-        };
-        for r in rows {
-            let joins = cur.last().is_some_and(|l| {
-                r.1 - l.1 <= max_gap && cur.iter().any(|c| ((c.2 ^ r.2) as u64).count_ones() <= max_dist)
-            });
-            if !joins {
-                flush(&mut cur, &mut groups);
-            }
-            cur.push(r);
-        }
-        flush(&mut cur, &mut groups);
-        Ok(groups
-            .into_iter()
-            .rev()
-            .map(|mut g| {
-                g.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-                g.into_iter().map(|x| x.0).collect()
-            })
-            .collect())
+        Ok(rows)
     }
 
     /// «Están bien»: estas fotos dejan de salir como parecidas.
@@ -1790,6 +1809,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("doc_score", "REAL"),
         ("dhash", "INTEGER"),
         ("similar_ok", "INTEGER NOT NULL DEFAULT 0"),
+        ("phash", "INTEGER"),
     ] {
         if !cols.iter().any(|c| c == col) {
             conn.execute_batch(&format!("ALTER TABLE photos ADD COLUMN {col} {ty}"))?;
@@ -1808,4 +1828,181 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch("ALTER TABLE files ADD COLUMN meta_ver INTEGER NOT NULL DEFAULT 0")?;
     }
     Ok(())
+}
+
+// ---------- fotos parecidas ----------
+
+/// Un grupo de fotos casi iguales. `kind`: «version» (la misma foto guardada
+/// de otra forma, la de mejor calidad primero) o «burst» (ráfaga, la más
+/// nítida primero).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SimilarGroup {
+    pub kind: String,
+    pub ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone)]
+struct SimRow {
+    id: i64,
+    time: Option<i64>,
+    /// La fecha viene de la cámara (EXIF) o de Google, no del archivo.
+    exact_date: bool,
+    dhash: i64,
+    phash: i64,
+    sharpness: f64,
+    width: i64,
+    height: i64,
+    size: i64,
+}
+
+/// Diferencia máxima de las huellas para decir «es la misma foto».
+const VERSION_DHASH: u32 = 8;
+const VERSION_PHASH: u32 = 8;
+
+fn bits(a: i64, b: i64) -> u32 {
+    ((a ^ b) as u64).count_ones()
+}
+
+/// ¿Son `a` y `b` la misma foto guardada de dos formas?
+fn same_photo(a: &SimRow, b: &SimRow) -> bool {
+    if a.phash == 0 || b.phash == 0 || bits(a.dhash, b.dhash) > VERSION_DHASH || bits(a.phash, b.phash) > VERSION_PHASH {
+        return false;
+    }
+    // Misma proporción: un recorte ya es otra foto. (No se mira si es vertical
+    // u horizontal: las medidas guardadas pueden ser de antes de girarla.)
+    if a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 {
+        let r = |w: i64, h: i64| w.max(h) as f64 / w.min(h) as f64;
+        let (ra, rb) = (r(a.width, a.height), r(b.width, b.height));
+        if (ra - rb).abs() / ra > 0.03 {
+            return false;
+        }
+    }
+    // Si las dos tienen la fecha de la cámara, una copia conserva la misma hora
+    // (o la misma con otra zona horaria, como hace Google). Dos fotos hechas a
+    // horas distintas son fotos distintas aunque se parezcan.
+    if let (true, true, Some(ta), Some(tb)) = (a.exact_date, b.exact_date, a.time, b.time) {
+        let d = (ta - tb).abs();
+        let off = d % 3600;
+        if d > 14 * 3600 + 2 || (off > 2 && off < 3600 - 2) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Para fotos del mismo grupo que no se compararon directamente: mismas reglas
+/// de fecha y proporción, y huellas no demasiado lejos.
+fn same_photo_loose(a: &SimRow, b: &SimRow) -> bool {
+    let near = SimRow { dhash: a.dhash, phash: a.phash, ..b.clone() };
+    bits(a.dhash, b.dhash) <= 2 * VERSION_DHASH && bits(a.phash, b.phash) <= 2 * VERSION_PHASH && same_photo(a, &near)
+}
+
+/// Grupos de «otras versiones» de la misma foto, la de mejor calidad primero
+/// (más píxeles; si empatan, el archivo más grande).
+fn versions(rows: &[SimRow]) -> Vec<Vec<i64>> {
+    // Solo se comparan fotos que comparten al menos un trozo de la huella: si
+    // difieren en 8 bits o menos, alguno de los 9 trozos tiene que coincidir.
+    // Así no hace falta comparar cada foto con todas las demás.
+    const PIECES: u32 = VERSION_DHASH + 1;
+    let piece = |h: i64, k: u32| -> u64 {
+        let (a, b) = (k * 64 / PIECES, (k + 1) * 64 / PIECES);
+        ((h as u64) >> a) & ((1u64 << (b - a)) - 1)
+    };
+    let mut buckets: std::collections::HashMap<(u32, u64), Vec<usize>> = std::collections::HashMap::new();
+    for (i, r) in rows.iter().enumerate() {
+        if r.phash == 0 {
+            continue;
+        }
+        for k in 0..PIECES {
+            buckets.entry((k, piece(r.dhash, k))).or_default().push(i);
+        }
+    }
+    // Parejas candidatas, de la más parecida a la menos.
+    let mut pairs: Vec<(u32, usize, usize)> = Vec::new();
+    for list in buckets.values() {
+        for (n, &i) in list.iter().enumerate() {
+            for &j in &list[n + 1..] {
+                let (i, j) = (i.min(j), i.max(j));
+                if same_photo(&rows[i], &rows[j]) {
+                    pairs.push((bits(rows[i].dhash, rows[j].dhash) + bits(rows[i].phash, rows[j].phash), i, j));
+                }
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut parent: Vec<usize> = (0..rows.len()).collect();
+    // Miembros de cada grupo: al unir dos grupos, todas sus fotos tienen que
+    // ser compatibles entre sí. Así una copia sin fecha (WhatsApp) no junta dos
+    // fotos distintas hechas a horas distintas.
+    let mut members: Vec<Vec<usize>> = (0..rows.len()).map(|i| vec![i]).collect();
+    fn find(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    for (_, i, j) in pairs {
+        let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
+        if ri == rj {
+            continue;
+        }
+        let ok = members[ri].iter().all(|&a| members[rj].iter().all(|&b| same_photo_loose(&rows[a], &rows[b])));
+        if ok {
+            parent[ri] = rj;
+            let m = std::mem::take(&mut members[ri]);
+            members[rj].extend(m);
+        }
+    }
+    let mut groups: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    for i in 0..rows.len() {
+        let r = find(&mut parent, i);
+        groups.entry(r).or_default().push(i);
+    }
+    let mut out: Vec<(i64, Vec<i64>)> = groups
+        .into_values()
+        .filter(|g| g.len() >= 2)
+        .map(|mut g| {
+            g.sort_by_key(|&i| {
+                let r = &rows[i];
+                (std::cmp::Reverse(r.width * r.height), std::cmp::Reverse(r.size), !r.exact_date, r.id)
+            });
+            let when = g.iter().filter_map(|&i| rows[i].time).min().unwrap_or(i64::MIN);
+            (when, g.into_iter().map(|i| rows[i].id).collect())
+        })
+        .collect();
+    out.sort_by_key(|g| std::cmp::Reverse(g.0));
+    out.into_iter().map(|g| g.1).collect()
+}
+
+/// Ráfagas: fotos casi iguales hechas con menos de `max_gap` segundos de
+/// diferencia. La más nítida primero; los grupos más recientes primero.
+fn bursts(rows: &[SimRow], max_gap: i64, max_dist: u32) -> Vec<Vec<i64>> {
+    let mut groups: Vec<Vec<&SimRow>> = Vec::new();
+    let mut cur: Vec<&SimRow> = Vec::new();
+    for r in rows.iter().filter(|r| r.time.is_some()) {
+        let t = r.time.unwrap();
+        let joins = cur.last().is_some_and(|l| {
+            t - l.time.unwrap() <= max_gap && cur.iter().any(|c| bits(c.dhash, r.dhash) <= max_dist)
+        });
+        if !joins {
+            if cur.len() >= 2 {
+                groups.push(std::mem::take(&mut cur));
+            }
+            cur.clear();
+        }
+        cur.push(r);
+    }
+    if cur.len() >= 2 {
+        groups.push(cur);
+    }
+    groups
+        .into_iter()
+        .rev()
+        .map(|mut g| {
+            g.sort_by(|a, b| b.sharpness.partial_cmp(&a.sharpness).unwrap_or(std::cmp::Ordering::Equal));
+            g.into_iter().map(|x| x.id).collect()
+        })
+        .collect()
 }

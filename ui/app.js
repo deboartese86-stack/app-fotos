@@ -2,7 +2,26 @@
 
 // ---------- puente con la app (Tauri) ----------
 const T = window.__TAURI__;
-const invoke = (cmd, args) => T.core.invoke(cmd, args);
+const rawInvoke = (cmd, args) => T.core.invoke(cmd, args);
+// Todas las fotos del catálogo se piden muchas veces (casi cada vista las usa).
+// Se guardan en memoria y se vuelven a pedir solo si algo pudo cambiar: cualquier
+// orden que no sea de solo lectura, o un escaneo que trajo novedades.
+const READ_ONLY = new Set(["timeline", "overview", "places", "locations", "folders", "timeline_folders", "folder_file_ids",
+  "review", "similar", "platform", "storage_roots", "trash_list", "space", "original_path", "version", "content_status",
+  "content_search", "faces_status", "persons", "my_albums", "private_status", "sent_photo_ids", "documents", "low_space",
+  "check_drives", "auto_scan", "read_original", "delete_preview", "move_plan", "backup_plan", "send_plan", "find_computers",
+  "content_start", "faces_start", "cancel_scan"]);
+let timelineCache = null;
+function dropTimelineCache() { timelineCache = null; }
+const invoke = (cmd, args) => {
+  if (cmd === "timeline" && args?.volumeId == null) {
+    if (!timelineCache) timelineCache = rawInvoke(cmd, args).catch((e) => { timelineCache = null; throw e; });
+    // Copia: algunas vistas ordenan o cambian la lista que reciben.
+    return timelineCache.then((all) => all.slice());
+  }
+  if (!READ_ONLY.has(cmd)) dropTimelineCache();
+  return rawInvoke(cmd, args);
+};
 const listen = (ev, cb) => T.event.listen(ev, cb);
 const fileSrc = (p) => T.core.convertFileSrc(p);
 
@@ -576,7 +595,14 @@ function groupCheck(ids, title) {
 }
 
 /// Agrupa por mes y día. `onDay(dayKey, photosOfDay)` puede añadir botones al título del día.
+// Se dibuja por tandas: primero lo que se ve y, al bajar, el resto. Con miles
+// de fotos, crear todas las miniaturas de golpe dejaba la app parada.
+let moreObserver = null;
+const CHUNK = 300;
 function renderByDate(v, onDay) {
+  if (moreObserver) { moreObserver.disconnect(); moreObserver = null; }
+  const main = $("main");
+  const keepScroll = main.scrollTop;
   let month = null, day = null, grid = null, monthEl = null, count = null, n = 0, h3 = null;
   const mKeyOf = (x) => { const dx = parseDate(x.date); return dx ? `${dx.getFullYear()}-${dx.getMonth()}` : "sin"; };
   const byMonth = new Map(), byDay = new Map();
@@ -587,7 +613,9 @@ function renderByDate(v, onDay) {
     byMonth.get(mk).push(x.id);
     byDay.get(dk).push(x.id);
   }
-  S.shown.forEach((p, i) => {
+  const list = S.shown;
+  let i = 0, sentinel = null;
+  const one = (p, i) => {
     const d = parseDate(p.date);
     const mKey = d ? `${d.getFullYear()}-${d.getMonth()}` : "sin";
     const dKey = ymd(p.date) || "sin";
@@ -613,7 +641,27 @@ function renderByDate(v, onDay) {
     n++;
     count.textContent = n > 1 ? `· ${n}` : "";
     grid.append(tile(p, i));
-  });
+  };
+  const more = () => {
+    if (S.shown !== list) return;  // la vista ya cambió
+    if (sentinel) { moreObserver?.unobserve(sentinel); sentinel.remove(); sentinel = null; }
+    const end = Math.min(list.length, i + CHUNK);
+    for (; i < end; i++) one(list[i], i);
+    if (i < list.length) {
+      sentinel = el("div", { class: "more", "aria-hidden": "true" });
+      v.append(sentinel);
+      moreObserver?.observe(sentinel);
+    } else if (moreObserver) { moreObserver.disconnect(); moreObserver = null; }
+  };
+  more();
+  if (i < list.length) {
+    // Al volver a dibujar (p. ej. tras añadir fotos), se mantiene dónde estabas.
+    while (i < list.length && keepScroll && main.scrollHeight < keepScroll + main.clientHeight * 2) more();
+    moreObserver = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) more(); },
+      { root: main, rootMargin: "1200px 0px" });
+    if (sentinel) moreObserver.observe(sentinel);
+  }
+  if (keepScroll) main.scrollTop = keepScroll;
 }
 
 // ---------- ordenar por lugar ----------
@@ -1220,7 +1268,9 @@ window.appBack = () => {
 // borrosas, así que para las fotos que están en pantalla se carga el original.
 const hiRes = (() => {
   const THUMB = 360;
-  const need = () => (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--row")) || 150) * (window.devicePixelRatio || 1) > THUMB * 1.15;
+  // La densidad de pantalla se cuenta como mucho x2: los móviles tienen x3 o más y
+  // cargaban el original (varios MB) de cada foto visible, lo que iba muy lento.
+  const need = () => (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--row")) || 150) * Math.min(2, window.devicePixelRatio || 1) > THUMB * 1.15;
   const data = new WeakMap();
   const upgrade = async (t) => {
     const p = data.get(t);
@@ -2688,9 +2738,10 @@ listen("move-done", async (e) => {
 });
 
 function setScanning(on) {
+  const wasOn = !$("scanbar").hidden;
   $("scanbar").hidden = !on;
   $("btn-add").disabled = on;
-  if (on) {
+  if (on && !wasOn) {
     $("scan-title").textContent = "Buscando fotos…";
     $("scan-detail").textContent = "Solo se leen los archivos; no se cambia nada.";
     $("scan-fill").style.width = "0";
@@ -2707,7 +2758,21 @@ listen("scan-progress", (e) => {
 });
 
 listen("scan-done", async (e) => {
-  const { reports, error } = e.payload;
+  const { reports, error, quiet } = e.payload;
+  const sum = (k) => reports.reduce((a, r) => a + r[k], 0);
+  const changed = sum("added") + sum("updated") + sum("duplicates") + sum("missing") > 0;
+  if (changed) dropTimelineCache();
+  if (quiet) {
+    // Búsqueda automática: solo se nota si hay algo nuevo.
+    if (!changed) return;
+    await safe(loadOverview);
+    if ($("viewer").hidden && !S.selected.size) await safe(loadPhotos);
+    invoke("content_start").catch(() => {});
+    invoke("faces_start").catch(() => {});
+    const n = sum("added");
+    if (n) toast(n === 1 ? "Se ha añadido 1 foto nueva." : `Se han añadido ${n} fotos nuevas.`, 5000);
+    return;
+  }
   setScanning(false);
   await loadOverview();
   await loadPhotos();
@@ -2715,7 +2780,6 @@ listen("scan-done", async (e) => {
   invoke("faces_start").catch(() => {});
   telegramAuto(3000);
   if (error) return toast(`No se pudo terminar: ${error}`, 8000);
-  const sum = (k) => reports.reduce((a, r) => a + r[k], 0);
   const parts = [];
   if (sum("added")) parts.push(`${sum("added")} nuevas`);
   if (sum("updated")) parts.push(`${sum("updated")} actualizadas`);
@@ -2726,6 +2790,16 @@ listen("scan-done", async (e) => {
   toast(`${cancelled ? "Escaneo cancelado" : "Listo"}: ${parts.length ? parts.join(", ") : "sin cambios"}.`, 7000);
   renderBanners([]);
 });
+
+// ---------- fotos nuevas, solas ----------
+let lastAutoScan = 0;
+async function autoScan(force = false) {
+  const now = Date.now();
+  if (!force && now - lastAutoScan < 90 * 1000) return;  // no más de una vez cada minuto y medio
+  if (!$("scanbar").hidden) return;  // ya hay un escaneo a la vista
+  lastAutoScan = now;
+  await invoke("auto_scan").catch(() => {});
+}
 
 // ---------- unidades que se conectan ----------
 let pendingBanners = [];
@@ -2749,20 +2823,20 @@ async function checkDrives() {
   const before = JSON.stringify(S.volumes.map((v) => [v.id, v.connected, v.mount_root]));
   await loadOverview();
   const after = JSON.stringify(S.volumes.map((v) => [v.id, v.connected, v.mount_root]));
-  if (before !== after) await loadPhotos();
+  if (before !== after) { dropTimelineCache(); await loadPhotos(); }
 
   const list = pendingBanners.filter((b) => !S.dismissed.has(b.key));
   for (const v of r.reconnected) {
     S.dismissed.delete(`vol-${v.id}`);
     list.push({
       key: `vol-${v.id}`,
-      text: `Se ha conectado «${v.label}» (${v.mount_root}). Ya está en tu catálogo.`,
+      text: `Se ha conectado «${v.label}» (${v.mount_root}). Ya está en tu catálogo; si tiene fotos nuevas se añaden solas.`,
       actions: [
         ["Abrir su catálogo", () => { S.dismissed.add(`vol-${v.id}`); renderBanners(); go({ kind: "unidad", id: v.id }); }, true],
-        ["Buscar cambios", () => { S.dismissed.add(`vol-${v.id}`); renderBanners(); safe(() => invoke("rescan_volume", { volumeId: v.id }).then(() => setScanning(true))); }],
       ],
     });
   }
+  if (r.reconnected.length) setTimeout(() => autoScan(true), 1500);
   for (const v of r.new_removable) {
     const key = `new-${v.key}`;
     if (list.some((b) => b.key === key)) continue;
@@ -2879,6 +2953,12 @@ document.addEventListener("keydown", (e) => {
   await safe(loadPhotos);
   await checkDrives();
   setInterval(checkDrives, 4000);
+  // Fotos nuevas en las carpetas ya añadidas: se buscan solas al abrir la app,
+  // al volver a ella y cada pocos minutos. Solo se leen los archivos nuevos.
+  setTimeout(() => autoScan(true), 2500);
+  setInterval(() => autoScan(), (isMobile() ? 5 : 10) * 60 * 1000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => autoScan(), 800); });
+  window.addEventListener("focus", () => autoScan());
   await checkLowSpace();
   invoke("content_start").catch(() => {});
   invoke("faces_start").catch(() => {});

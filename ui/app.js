@@ -3155,7 +3155,7 @@ listen("scan-done", async (e) => {
 let lastAutoScan = 0;
 async function autoScan(force = false) {
   const now = Date.now();
-  if (!force && now - lastAutoScan < 90 * 1000) return;  // no más de una vez cada minuto y medio
+  if (!force && now - lastAutoScan < 15 * 1000) return;  // como mucho una vez cada 15 s
   if (!$("scanbar").hidden) return;  // ya hay un escaneo a la vista
   lastAutoScan = now;
   await invoke("auto_scan").catch(() => {});
@@ -3317,19 +3317,20 @@ document.addEventListener("keydown", (e) => {
     // Al volver de Ajustes (permiso), recargar.
     document.addEventListener("visibilitychange", () => { if (!document.hidden) safe(loadOverview); });
   }
-  await safe(loadOverview);
-  await safe(loadPhotos);
-  await loadAutoTargets();
-  await checkDrives();
-  setInterval(checkDrives, 4000);
-  // Al volver a la app (móvil) también se mira si toca copia automática.
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && isMobile()) setTimeout(autoBackupCheck, 2000); });
   // Fotos nuevas en las carpetas ya añadidas: se buscan solas al abrir la app,
   // al volver a ella y cada pocos minutos. Solo se leen los archivos nuevos.
-  setTimeout(() => autoScan(true), 2500);
-  setInterval(() => autoScan(), (isMobile() ? 5 : 10) * 60 * 1000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => autoScan(), 800); });
+  // Se programa lo primero, para que nada de lo que viene después lo impida.
+  setTimeout(() => autoScan(true), 1500);
+  setInterval(() => autoScan(), (isMobile() ? 3 : 10) * 60 * 1000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => autoScan(), 600); });
   window.addEventListener("focus", () => autoScan());
+  await safe(loadOverview);
+  await safe(loadPhotos);
+  await safe(loadAutoTargets);
+  await checkDrives().catch(() => {});
+  setInterval(() => checkDrives().catch(() => {}), 4000);
+  // Al volver a la app (móvil) también se mira si toca copia automática.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && isMobile()) setTimeout(autoBackupCheck, 2000); });
   await checkLowSpace();
   invoke("content_start").catch(() => {});
   invoke("faces_start").catch(() => {});

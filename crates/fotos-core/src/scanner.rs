@@ -68,6 +68,33 @@ pub fn scan(
     folder: &Path,
     opts: &ScanOptions,
     cancel: &AtomicBool,
+    on_progress: impl FnMut(&ScanProgress),
+) -> Result<ScanReport> {
+    scan_with(catalog, volumes, folder, opts, cancel, false, on_progress)
+}
+
+/// Búsqueda rápida de fotos nuevas (la automática). Los archivos que ya están
+/// en el catálogo no se vuelven a consultar uno a uno (en el móvil eso es lo
+/// lento): solo se leen los nuevos y se marcan los que ya no están. Los
+/// cambios dentro de un archivo ya conocido los encuentra «Buscar cambios».
+pub fn scan_quick(
+    catalog: &Catalog,
+    volumes: &dyn VolumeResolver,
+    folder: &Path,
+    opts: &ScanOptions,
+    cancel: &AtomicBool,
+    on_progress: impl FnMut(&ScanProgress),
+) -> Result<ScanReport> {
+    scan_with(catalog, volumes, folder, opts, cancel, true, on_progress)
+}
+
+fn scan_with(
+    catalog: &Catalog,
+    volumes: &dyn VolumeResolver,
+    folder: &Path,
+    opts: &ScanOptions,
+    cancel: &AtomicBool,
+    quick: bool,
     mut on_progress: impl FnMut(&ScanProgress),
 ) -> Result<ScanReport> {
     let vol = volumes.resolve(folder)?;
@@ -110,6 +137,7 @@ pub fn scan(
     let mut takeout: Option<(PathBuf, crate::takeout::DirIndex)> = None;
     catalog.begin()?;
     let mut batch_start = std::time::Instant::now();
+    let mut pending = 0usize;
     for (i, (path, kind)) in candidates.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
@@ -120,15 +148,24 @@ pub fn scan(
         progress.current = rel.clone();
         on_progress(&progress);
 
-        process_file(catalog, volume_id, path, &rel, known.get(&rel), *kind, opts, gen, &mut report, &mut takeout)?;
+        let k = known.get(&rel);
+        if quick && k.is_some_and(|f| f.status == "ok") {
+            // Ya conocido: sin abrirlo ni pedir sus datos.
+            catalog.touch_file(k.unwrap().id, gen)?;
+            report.unchanged += 1;
+        } else {
+            process_file(catalog, volume_id, path, &rel, k, *kind, opts, gen, &mut report, &mut takeout)?;
+            pending += 1;
+        }
 
-        // Guardar a menudo (cada 25 archivos o cada segundo) para no tener el
-        // catálogo reservado mucho rato mientras se crean miniaturas de vídeo:
+        // Guardar a menudo (cada 25 archivos leídos o cada segundo) para no tener
+        // el catálogo reservado mucho rato mientras se crean miniaturas de vídeo:
         // así el resto de la app (borrar, favoritas, caras…) puede escribir.
-        if i % 25 == 24 || batch_start.elapsed() >= std::time::Duration::from_secs(1) {
+        if pending >= 25 || batch_start.elapsed() >= std::time::Duration::from_secs(1) {
             catalog.commit()?;
             catalog.begin()?;
             batch_start = std::time::Instant::now();
+            pending = 0;
         }
     }
     catalog.commit()?;

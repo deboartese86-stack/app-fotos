@@ -3095,6 +3095,7 @@ dependencies = [
  "crc32fast",
  "ctr",
  "futures",
+ "hex",
  "hkdf",
  "hmac",
  "num-bigint-dig",

@@ -42,3 +42,6 @@ hmac = "0.12.1"
 tracing = "0.1.40"
 secrecy = { version = "0.10.2", features = ["serde"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
+
+[dev-dependencies]
+hex = "0.4"

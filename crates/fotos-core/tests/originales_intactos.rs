@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use fotos_core::catalog::Catalog;
-use fotos_core::scanner::{scan, ScanOptions};
+use fotos_core::scanner::{scan, scan_quick, ScanOptions};
 use fotos_core::volume::{FakeVolumes, VolumeResolver};
 
 // ---------- fotos de ejemplo ----------
@@ -437,4 +437,41 @@ fn eliminar_solo_lo_elegido_y_quitar_unidad_no_borra() {
     e.catalog.remove_volume(vid).unwrap();
     assert!(e.catalog.timeline(None).unwrap().is_empty());
     assert_eq!(before, fingerprint(&dir));
+}
+
+#[test]
+fn busqueda_automatica_encuentra_fotos_nuevas_sin_duplicar() {
+    let e = env();
+    let dir = e.base.join("C/Fotos");
+    sample_photos(&dir);
+    let vols = FakeVolumes::new();
+    vols.connect("NTFS-1", "Windows", &e.base.join("C"), false);
+    scan(&e.catalog, &vols, &dir, &e.opts, &no_cancel(), |_| {}).unwrap();
+    let n = e.catalog.timeline(None).unwrap().len();
+    let before = fingerprint(&dir);
+
+    // Sin novedades: nada cambia.
+    let r = scan_quick(&e.catalog, &vols, &dir, &e.opts, &no_cancel(), |_| {}).unwrap();
+    assert_eq!((r.added, r.missing), (0, 0), "{r:?}");
+    assert_eq!(e.catalog.timeline(None).unwrap().len(), n);
+
+    // Se hace una foto nueva y se borra otra fuera de la app.
+    write(&dir.join("DCIM/Camera/nueva.jpg"), &jpeg(20, 20, 9, Some("2026:01:01 09:00:00"), None));
+    std::fs::remove_file(dir.join("Varios/sin fecha.jpg")).unwrap();
+    let r = scan_quick(&e.catalog, &vols, &dir, &e.opts, &no_cancel(), |_| {}).unwrap();
+    assert_eq!(r.added, 1, "{r:?}");
+    assert_eq!(r.missing, 1, "{r:?}");
+    assert_eq!(e.catalog.timeline(None).unwrap().len(), n);
+    assert!(e.catalog.timeline(None).unwrap().iter().any(|p| p.name == "nueva.jpg"));
+
+    // Otra vez: la nueva no se cuenta dos veces.
+    let r = scan_quick(&e.catalog, &vols, &dir, &e.opts, &no_cancel(), |_| {}).unwrap();
+    assert_eq!((r.added, r.duplicates), (0, 0), "{r:?}");
+
+    // Los originales que ya estaban siguen intactos.
+    let after = fingerprint(&dir);
+    for (k, v) in before.iter().filter(|(k, v)| v.hash != "dir" && !k.to_string_lossy().contains("sin fecha")) {
+        let a = after.get(k).unwrap();
+        assert!(a.size == v.size && a.mtime == v.mtime && a.hash == v.hash, "{}", k.display());
+    }
 }

@@ -324,13 +324,19 @@ fn start_scan(app: AppHandle, state: &AppState, folders: Vec<PathBuf>, quiet: bo
                     // El progreso se manda a la pantalla como mucho ~8 veces por
                     // segundo: mandarlo por cada archivo frenaba mucho la app.
                     let mut last: Option<std::time::Instant> = None;
-                    let r = scan(&cat, volumes.as_ref(), &folder, &opts, &cancel, |p| {
+                    let progress = |p: &fotos_core::scanner::ScanProgress| {
                         let due = last.map_or(true, |t| t.elapsed() >= std::time::Duration::from_millis(120));
                         if !quiet && (due || p.current.is_empty()) {
                             let _ = app.emit("scan-progress", p);
                             last = Some(std::time::Instant::now());
                         }
-                    });
+                    };
+                    // La búsqueda automática es la rápida: solo archivos nuevos.
+                    let r = if quiet {
+                        fotos_core::scanner::scan_quick(&cat, volumes.as_ref(), &folder, &opts, &cancel, progress)
+                    } else {
+                        scan(&cat, volumes.as_ref(), &folder, &opts, &cancel, progress)
+                    };
                     match r {
                         Ok(rep) => {
                             let stop = rep.cancelled;

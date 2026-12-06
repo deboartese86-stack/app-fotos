@@ -1162,6 +1162,27 @@ async fn documents(state: State<'_, AppState>) -> CmdResult<Vec<i64>> {
     .map_err(err)?
 }
 
+// ---------- trabajo pesado en segundo plano ----------
+
+/// «Qué sale en la foto» y «caras» se turnan tanda a tanda: así avanzan las dos
+/// a la vez (Personas no espera a que termine lo otro) sin usar el doble de
+/// memoria y procesador, que en teléfonos modestos cerraría la app.
+static HEAVY_TURN: Mutex<()> = Mutex::new(());
+
+fn heavy_turn() -> std::sync::MutexGuard<'static, ()> {
+    HEAVY_TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ejecuta `f` y, si falla por dentro (por ejemplo, una foto dañada que el
+/// lector no sabe abrir), devuelve `None` en vez de parar todo.
+fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
+}
+
+fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
+    p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "fallo interno".into())
+}
+
 // ---------- qué sale en la foto (gato, perro, playa…) ----------
 
 #[derive(Clone, Serialize)]
@@ -1197,10 +1218,16 @@ fn content_start(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
                     tagger = Some(fotos_core::content::Tagger::new().map_err(err)?);
                 }
                 let t = tagger.as_ref().unwrap();
-                for (id, thumb) in batch {
-                    let tags = image::open(&thumb).ok().and_then(|img| t.tags(&img).ok()).unwrap_or_default();
-                    cat.set_content(id, &tags).map_err(err)?;
+                {
+                    let _turn = heavy_turn();
+                    for (id, thumb) in batch {
+                        let tags = guarded(|| image::open(&thumb).ok().and_then(|img| t.tags(&img).ok()))
+                            .flatten()
+                            .unwrap_or_default();
+                        cat.set_content(id, &tags).map_err(err)?;
+                    }
                 }
+                std::thread::sleep(std::time::Duration::from_millis(30));
                 if let Ok((done, total)) = cat.content_progress() {
                     let _ = app.emit("content-progress", ContentStatus { done, total, running: true });
                 }
@@ -1212,13 +1239,13 @@ fn content_start(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
                     break;
                 }
                 for (id, thumb) in batch {
-                    let h = image::open(&thumb).map(|i| fotos_core::thumbs::dhash(&i)).unwrap_or(0);
+                    let h = guarded(|| image::open(&thumb).map(|i| fotos_core::thumbs::dhash(&i)).unwrap_or(0)).unwrap_or(0);
                     cat.set_dhash(id, h).map_err(err)?;
                 }
             }
             Ok(())
         };
-        let r = work();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|p| Err(panic_text(p)));
         running.store(false, Ordering::SeqCst);
         let _ = app.emit("content-done", r.err());
     });
@@ -1245,7 +1272,12 @@ struct FacesStatus {
     done: i64,
     total: i64,
     running: bool,
+    /// Por qué se paró la última búsqueda, si se paró por un problema.
+    error: Option<String>,
 }
+
+/// Se guarda en el catálogo para que el aviso siga ahí aunque se cierre la app.
+const FACES_ERROR: &str = "caras_error";
 
 fn faces_enabled(cat: &Catalog) -> bool {
     cat.meta_get("caras").ok().flatten().as_deref() == Some("1")
@@ -1255,7 +1287,8 @@ fn faces_enabled(cat: &Catalog) -> bool {
 fn faces_status(state: State<AppState>) -> CmdResult<FacesStatus> {
     let cat = state.catalog.lock().unwrap();
     let (done, total) = cat.faces_progress().map_err(err)?;
-    Ok(FacesStatus { enabled: faces_enabled(&cat), done, total, running: state.faces_running.load(Ordering::SeqCst) })
+    let error = cat.meta_get(FACES_ERROR).ok().flatten();
+    Ok(FacesStatus { enabled: faces_enabled(&cat), done, total, running: state.faces_running.load(Ordering::SeqCst), error })
 }
 
 /// Activa o desactiva la agrupación por caras. Al desactivarla se borra todo lo
@@ -1265,6 +1298,7 @@ fn faces_enable(app: AppHandle, state: State<AppState>, on: bool) -> CmdResult<(
     {
         let cat = state.catalog.lock().unwrap();
         cat.meta_set("caras", if on { Some("1") } else { None }).map_err(err)?;
+        let _ = cat.meta_set(FACES_ERROR, None);
         if !on {
             cat.clear_faces().map_err(err)?;
             let _ = std::fs::remove_dir_all(paths::faces_dir(&state.data_dir));
@@ -1285,51 +1319,68 @@ fn faces_start(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
     let data_dir = state.data_dir.clone();
     let running = state.faces_running.clone();
     let busy = state.scanning.clone();
-    let content = state.content_running.clone();
     std::thread::spawn(move || {
         let work = || -> Result<(), String> {
             let cat = Catalog::open(&paths::catalog_path(&data_dir)).map_err(err)?;
+            let _ = cat.meta_set(FACES_ERROR, None);
             let faces_dir = paths::faces_dir(&data_dir);
-            std::fs::create_dir_all(&faces_dir).map_err(err)?;
+            std::fs::create_dir_all(&faces_dir).map_err(|e| format!("No se pudo crear la carpeta de caras: {e}"))?;
             let mut engine: Option<fotos_core::faces::FaceEngine> = None;
             loop {
-                // Primero el escaneo y «qué sale en la foto», que son más rápidos.
-                while busy.load(Ordering::SeqCst) || content.load(Ordering::SeqCst) {
+                // Mientras se añaden fotos, se espera (el escaneo va primero).
+                while busy.load(Ordering::SeqCst) {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 }
                 if !faces_enabled(&cat) {
                     break;
                 }
-                let batch = cat.photos_without_faces(16).map_err(err)?;
+                let batch = cat.photos_without_faces(8).map_err(err)?;
                 if batch.is_empty() {
                     break;
                 }
                 if engine.is_none() {
-                    engine = Some(fotos_core::faces::FaceEngine::new().map_err(err)?);
+                    let e = guarded(fotos_core::faces::FaceEngine::new)
+                        .unwrap_or_else(|| Err(fotos_core::Error::Other("fallo interno al cargar el modelo".into())))
+                        .map_err(|e| format!("Este teléfono no ha podido preparar el reconocimiento de caras ({e})."))?;
+                    engine = Some(e);
                 }
                 let e = engine.as_ref().unwrap();
                 // Se recarga en cada tanda por si mientras tanto se juntaron personas.
                 let mut clusters = fotos_core::faces::Clusterer::load(&cat).map_err(err)?;
-                for (id, path, thumb) in batch {
-                    let img = path
-                        .as_deref()
-                        .and_then(|p| fotos_core::faces::open_for_faces(std::path::Path::new(p)))
-                        .or_else(|| image::open(&thumb).ok());
-                    let faces = img.and_then(|i| e.faces(&i).ok()).unwrap_or_default();
-                    let rows: Vec<_> = faces.iter().map(|f| (f.bbox, f.score, f.embedding.clone())).collect();
-                    let ids = cat.add_faces(id, &rows).map_err(err)?;
-                    for (fid, f) in ids.into_iter().zip(&faces) {
-                        let _ = f.crop.save_with_format(faces_dir.join(format!("{fid}.jpg")), image::ImageFormat::Jpeg);
-                        clusters.assign(&cat, fid, &f.embedding).map_err(err)?;
+                {
+                    let _turn = heavy_turn();
+                    for (id, path, thumb) in batch {
+                        // Una foto dañada o rara no debe parar la búsqueda: se salta
+                        // (queda mirada, sin caras) y se sigue con la siguiente.
+                        let faces = guarded(|| {
+                            let img = path
+                                .as_deref()
+                                .and_then(|p| fotos_core::faces::open_for_faces(std::path::Path::new(p)))
+                                .or_else(|| image::open(&thumb).ok());
+                            img.and_then(|i| e.faces(&i).ok()).unwrap_or_default()
+                        })
+                        .unwrap_or_default();
+                        let rows: Vec<_> = faces.iter().map(|f| (f.bbox, f.score, f.embedding.clone())).collect();
+                        let ids = cat.add_faces(id, &rows).map_err(err)?;
+                        for (fid, f) in ids.into_iter().zip(&faces) {
+                            let _ = f.crop.save_with_format(faces_dir.join(format!("{fid}.jpg")), image::ImageFormat::Jpeg);
+                            clusters.assign(&cat, fid, &f.embedding).map_err(err)?;
+                        }
                     }
                 }
+                std::thread::sleep(std::time::Duration::from_millis(30));
                 if let Ok((done, total)) = cat.faces_progress() {
-                    let _ = app.emit("faces-progress", FacesStatus { enabled: true, done, total, running: true });
+                    let _ = app.emit("faces-progress", FacesStatus { enabled: true, done, total, running: true, error: None });
                 }
             }
             Ok(())
         };
-        let r = work();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|p| Err(panic_text(p)));
+        if let Err(msg) = &r {
+            if let Ok(cat) = Catalog::open(&paths::catalog_path(&data_dir)) {
+                let _ = cat.meta_set(FACES_ERROR, Some(msg));
+            }
+        }
         running.store(false, Ordering::SeqCst);
         let _ = app.emit("faces-done", r.err());
     });

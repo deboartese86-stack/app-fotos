@@ -17,6 +17,7 @@ fotos-core = { path = "../crates/fotos-core" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

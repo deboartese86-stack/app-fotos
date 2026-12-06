@@ -21,6 +21,7 @@ pub mod paths;
 pub mod places;
 pub mod private;
 pub mod scanner;
+pub mod secret;
 pub mod space;
 pub mod takeout;
 pub mod telegram;

@@ -141,15 +141,28 @@ impl Config {
     }
 }
 
+/// Lee la configuración. El código del bot y la clave se guardan protegidos
+/// por el sistema (ver [`crate::secret`]); un archivo antiguo sin proteger se
+/// protege solo la primera vez que se lee.
 pub fn load_config(data_dir: &Path) -> Option<Config> {
     let s = fs::read_to_string(data_dir.join(CONFIG)).ok()?;
-    serde_json::from_str(&s).ok()
+    let stored: Config = serde_json::from_str(&s).ok()?;
+    let mut c = stored.clone();
+    c.token = crate::secret::unprotect(&stored.token)?;
+    c.key = crate::secret::unprotect(&stored.key)?;
+    if !crate::secret::is_protected(&stored.token) || !crate::secret::is_protected(&stored.key) {
+        let _ = save_config(data_dir, &c);
+    }
+    Some(c)
 }
 
 fn save_config(data_dir: &Path, c: &Config) -> Result<()> {
     fs::create_dir_all(data_dir)?;
     let tmp = data_dir.join(format!("{CONFIG}.tmp"));
-    fs::write(&tmp, serde_json::to_vec_pretty(c).unwrap())?;
+    let mut stored = c.clone();
+    stored.token = crate::secret::protect(&c.token);
+    stored.key = crate::secret::protect(&c.key);
+    fs::write(&tmp, serde_json::to_vec_pretty(&stored).unwrap())?;
     fs::rename(tmp, data_dir.join(CONFIG))?;
     Ok(())
 }
@@ -932,6 +945,21 @@ fn restore_one(bot: &Bot, key: &[u8; 32], e: &Entry, root: &Path) -> Result<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configuracion_antigua_se_protege_sola() {
+        let d = tempfile::tempdir().unwrap();
+        let old = Config { token: "123:secreto".into(), key: "ab".repeat(32), chat_id: 7, ..Default::default() };
+        fs::write(d.path().join(CONFIG), serde_json::to_vec(&old).unwrap()).unwrap();
+        let c = load_config(d.path()).unwrap();
+        assert_eq!((c.token.as_str(), c.key.as_str(), c.chat_id), ("123:secreto", old.key.as_str(), 7));
+        let disk = fs::read_to_string(d.path().join(CONFIG)).unwrap();
+        if cfg!(windows) {
+            assert!(!disk.contains("123:secreto") && !disk.contains(&old.key), "{disk}");
+        }
+        // Se sigue leyendo igual después.
+        assert_eq!(load_config(d.path()).unwrap().token, "123:secreto");
+    }
 
     #[test]
     fn cifra_y_descifra() {

@@ -11,6 +11,12 @@ function setLang(l) {
 }
 
 const IT = {
+  "Bloqueo con huella": "Blocco con impronta",
+  "Activado: pide tu huella o PIN al abrir la app": "Attivo: chiede impronta o PIN all'apertura dell'app",
+  "Desactivado · pide tu huella o PIN al abrir la app": "Disattivo · chiede impronta o PIN all'apertura dell'app",
+  "Primero pon un bloqueo de pantalla en el teléfono (huella, PIN o patrón), en los Ajustes del teléfono.": "Prima imposta un blocco schermo sul telefono (impronta, PIN o sequenza) nelle Impostazioni del telefono.",
+  "Bloqueo activado: la app pedirá tu huella o PIN al abrirla.": "Blocco attivo: l'app chiederà impronta o PIN all'apertura.",
+  "Bloqueo desactivado.": "Blocco disattivato.",
   "Copia en Telegram (gratis)": "Backup su Telegram (gratis)",
   "Guarda tus fotos cifradas en Telegram, sin límite de espacio": "Salva le tue foto cifrate su Telegram, senza limiti di spazio",
   "Copia en Telegram": "Backup su Telegram",

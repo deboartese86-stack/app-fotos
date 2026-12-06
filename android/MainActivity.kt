@@ -2,6 +2,8 @@ package es.appfotos.desktop
 
 import android.Manifest
 import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
@@ -53,6 +55,135 @@ class MainActivity : TauriActivity() {
       }
     })
     handleView(intent)
+    if (lockEnabled()) showLock()
+  }
+
+  // ---------------- bloqueo opcional con huella o PIN del teléfono ----------------
+  // Desactivado por defecto: se activa en Herramientas → «Bloqueo con huella».
+
+  private val prefs by lazy { getSharedPreferences("appfotos", Context.MODE_PRIVATE) }
+  private var lockView: android.view.View? = null
+  @Volatile private var authInProgress = false
+  private var stoppedAt = 0L
+  private var onAuthOk: (() -> Unit)? = null
+
+  /** ¿El teléfono tiene bloqueo de pantalla (huella, PIN, patrón)? Sin él no se puede usar. */
+  fun lockAvailable(): Boolean =
+    (getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isDeviceSecure
+
+  fun lockEnabled(): Boolean = prefs.getBoolean("bloqueo", false) && lockAvailable()
+
+  /** Activar o desactivar: siempre pide la huella o el PIN antes. */
+  fun setLock(on: Boolean) {
+    runOnUiThread {
+      authenticate {
+        prefs.edit().putBoolean("bloqueo", on).apply()
+        web?.evaluateJavascript("window.appLockChanged && window.appLockChanged(${if (on) "true" else "false"})", null)
+      }
+    }
+  }
+
+  override fun onStop() {
+    super.onStop()
+    if (!authInProgress) stoppedAt = System.currentTimeMillis()
+  }
+
+  override fun onStart() {
+    super.onStart()
+    // Al volver a la app tras más de 30 segundos fuera, se vuelve a pedir.
+    if (stoppedAt > 0 && !authInProgress && lockEnabled() &&
+      System.currentTimeMillis() - stoppedAt > 30_000) showLock()
+    stoppedAt = 0
+  }
+
+  private fun showLock() {
+    if (lockView == null) {
+      val box = android.widget.LinearLayout(this).apply {
+        orientation = android.widget.LinearLayout.VERTICAL
+        gravity = android.view.Gravity.CENTER
+        setBackgroundColor(android.graphics.Color.rgb(0x17, 0x19, 0x1c))
+        isClickable = true
+        isFocusable = true
+      }
+      val title = android.widget.TextView(this).apply {
+        text = "App Fotos está bloqueada"
+        textSize = 20f
+        setTextColor(android.graphics.Color.WHITE)
+        gravity = android.view.Gravity.CENTER
+        setPadding(32, 32, 32, 48)
+      }
+      val btn = android.widget.Button(this).apply {
+        text = "Desbloquear"
+        setOnClickListener { authenticate { hideLock() } }
+      }
+      box.addView(title)
+      box.addView(btn)
+      addContentView(box, android.view.ViewGroup.LayoutParams(
+        android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT))
+      lockView = box
+    }
+    lockView?.visibility = android.view.View.VISIBLE
+    lockView?.bringToFront()
+    authenticate { hideLock() }
+  }
+
+  private fun hideLock() {
+    lockView?.visibility = android.view.View.GONE
+  }
+
+  /** Pide la huella o, si no, el PIN/patrón del teléfono. `ok` solo se llama si es correcto. */
+  private fun authenticate(ok: () -> Unit) {
+    if (!lockAvailable()) { ok(); return }
+    if (authInProgress) return
+    authInProgress = true
+    // Android 10 o más: ventana del sistema con huella o PIN. Antes: pantalla de bloqueo del teléfono.
+    if (Build.VERSION.SDK_INT >= 29) {
+      val b = android.hardware.biometrics.BiometricPrompt.Builder(this)
+        .setTitle("App Fotos")
+        .setSubtitle("Usa tu huella o el bloqueo del teléfono")
+      if (Build.VERSION.SDK_INT >= 30) {
+        b.setAllowedAuthenticators(
+          android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+      } else {
+        @Suppress("DEPRECATION")
+        b.setDeviceCredentialAllowed(true)
+      }
+      b.build().authenticate(android.os.CancellationSignal(), mainExecutor,
+        object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+          override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) {
+            authInProgress = false
+            ok()
+          }
+          override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+            authInProgress = false
+          }
+        })
+    } else {
+      val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+      @Suppress("DEPRECATION")
+      val i = km.createConfirmDeviceCredentialIntent("App Fotos", "Desbloquea para ver tus fotos")
+      if (i == null) { authInProgress = false; ok(); return }
+      onAuthOk = ok
+      @Suppress("DEPRECATION")
+      startActivityForResult(i, REQ_UNLOCK)
+    }
+  }
+
+  @Deprecated("Solo Android 7–9")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    @Suppress("DEPRECATION")
+    super.onActivityResult(requestCode, resultCode, data)
+    if (requestCode == REQ_UNLOCK) {
+      authInProgress = false
+      val ok = onAuthOk
+      onAuthOk = null
+      if (resultCode == Activity.RESULT_OK) ok?.invoke()
+    }
+  }
+
+  companion object {
+    private const val REQ_UNLOCK = 4711
   }
 
   /** Que la app no quede debajo de la cámara, la barra de estado ni los botones del teléfono. */
@@ -199,6 +330,17 @@ class AppFotosBridge(private val act: MainActivity) {
     val paths = Array(arr.length()) { arr.getString(it) }
     MediaScannerConnection.scanFile(act, paths, null, null)
   }
+
+  /** Bloqueo opcional con huella (desactivado por defecto). */
+  @JavascriptInterface
+  fun lockAvailable(): Boolean = act.lockAvailable()
+
+  @JavascriptInterface
+  fun lockEnabled(): Boolean = act.lockEnabled()
+
+  /** Pide la huella y, si es correcta, activa o desactiva el bloqueo; avisa con window.appLockChanged. */
+  @JavascriptInterface
+  fun setLock(on: Boolean) = act.setLock(on)
 
   /** Presentación: que la pantalla no se apague y ocultar las barras del teléfono. */
   @JavascriptInterface

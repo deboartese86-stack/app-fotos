@@ -25,6 +25,9 @@ struct AppState {
     content_running: Arc<AtomicBool>,
     /// Búsqueda de caras en marcha.
     faces_running: Arc<AtomicBool>,
+    /// Copia en Telegram (subida o restauración) en marcha, y su cancelación.
+    tg_running: Arc<AtomicBool>,
+    tg_cancel: Arc<AtomicBool>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -637,6 +640,134 @@ fn backup_start(app: AppHandle, state: State<AppState>, dest: String) -> CmdResu
         };
         scanning.store(false, Ordering::SeqCst);
         let _ = app.emit("backup-done", done);
+    });
+    Ok(())
+}
+
+// ---------- copia cifrada en Telegram ----------
+
+use fotos_core::telegram as tg;
+
+#[tauri::command(async)]
+fn tg_check_token(token: String) -> CmdResult<tg::BotInfo> {
+    tg::check_token(&token).map_err(err)
+}
+
+#[tauri::command(async)]
+fn tg_find_chat(token: String) -> CmdResult<Option<tg::ChatInfo>> {
+    tg::find_chat(&token).map_err(err)
+}
+
+#[tauri::command(async)]
+fn tg_setup(state: State<'_, AppState>, token: String, chat_id: i64, chat_name: String, password: String, auto: bool) -> CmdResult<()> {
+    tg::setup(&state.data_dir, &token, chat_id, &chat_name, &password, auto).map_err(err)
+}
+
+#[derive(Serialize)]
+struct TgStatus {
+    #[serde(flatten)]
+    status: tg::Status,
+    running: bool,
+}
+
+#[tauri::command(async)]
+fn tg_status(state: State<'_, AppState>) -> CmdResult<TgStatus> {
+    let cat = Catalog::open(&paths::catalog_path(&state.data_dir)).map_err(err)?;
+    Ok(TgStatus { status: tg::status(&cat, &state.data_dir).map_err(err)?, running: state.tg_running.load(Ordering::Relaxed) })
+}
+
+#[tauri::command]
+fn tg_set_auto(state: State<AppState>, auto: bool) -> CmdResult<()> {
+    tg::set_auto(&state.data_dir, auto).map_err(err)
+}
+
+#[tauri::command]
+fn tg_forget(state: State<AppState>) -> CmdResult<()> {
+    if state.tg_running.load(Ordering::Relaxed) {
+        return Err("Espera a que termine la copia en Telegram.".into());
+    }
+    tg::forget(&state.data_dir).map_err(err)
+}
+
+#[tauri::command]
+fn tg_cancel(state: State<AppState>) {
+    state.tg_cancel.store(true, Ordering::SeqCst);
+}
+
+#[derive(Clone, Serialize)]
+struct TgDone {
+    kind: &'static str,
+    quiet: bool,
+    upload: Option<tg::UploadReport>,
+    restore: Option<tg::RestoreReport>,
+    error: Option<String>,
+}
+
+/// Sube, cifrado, lo que falte en Telegram. Va en segundo plano y no bloquea
+/// el resto de la app. Los originales solo se leen.
+#[tauri::command]
+fn tg_upload_start(app: AppHandle, state: State<AppState>, quiet: bool) -> CmdResult<()> {
+    if state.tg_running.swap(true, Ordering::SeqCst) {
+        return Err("La copia en Telegram ya está en marcha.".into());
+    }
+    state.tg_cancel.store(false, Ordering::SeqCst);
+    let data_dir = state.data_dir.clone();
+    let running = state.tg_running.clone();
+    let cancel = state.tg_cancel.clone();
+    std::thread::spawn(move || {
+        let r = Catalog::open(&paths::catalog_path(&data_dir)).and_then(|cat| {
+            tg::upload(&cat, &data_dir, &cancel, |p| {
+                let _ = app.emit("tg-progress", (p, "upload", quiet));
+            })
+        });
+        running.store(false, Ordering::SeqCst);
+        let (upload, error) = match r {
+            Ok(r) => (Some(r), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        let _ = app.emit("tg-done", TgDone { kind: "upload", quiet, upload, restore: None, error });
+    });
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn tg_restore_plan(state: State<'_, AppState>) -> CmdResult<tg::RestorePlan> {
+    let cat = Catalog::open(&paths::catalog_path(&state.data_dir)).map_err(err)?;
+    tg::restore_plan(&cat, &state.data_dir).map_err(err)
+}
+
+/// Descarga y descifra en `dest` (o, en el teléfono, en Imágenes) lo que falte.
+#[tauri::command]
+fn tg_restore_start(app: AppHandle, state: State<AppState>, dest: Option<String>, all: bool) -> CmdResult<()> {
+    let dest = match dest {
+        Some(d) => PathBuf::from(d),
+        None => state
+            .volumes
+            .connected()
+            .into_iter()
+            .find(|v| !v.removable)
+            .map(|v| v.mount_root.join("Pictures"))
+            .ok_or("No encuentro dónde guardar las fotos.")?,
+    };
+    if state.tg_running.swap(true, Ordering::SeqCst) {
+        return Err("La copia en Telegram ya está en marcha. Espera a que termine.".into());
+    }
+    state.tg_cancel.store(false, Ordering::SeqCst);
+    let data_dir = state.data_dir.clone();
+    let running = state.tg_running.clone();
+    let cancel = state.tg_cancel.clone();
+    std::thread::spawn(move || {
+        let r = Catalog::open(&paths::catalog_path(&data_dir)).and_then(|cat| {
+            tg::restore(&cat, &data_dir, &dest, all, &cancel, |p| {
+                let _ = app.emit("tg-progress", (p, "restore", false));
+            })
+        });
+        running.store(false, Ordering::SeqCst);
+        let (restore, error) = match r {
+            Ok(r) => (Some(r), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        let _ = app.emit("tg-done", TgDone { kind: "restore", quiet: false, upload: None, restore, error });
     });
     Ok(())
 }
@@ -1317,6 +1448,7 @@ fn version(app: AppHandle) -> String {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             // En Windows: %LOCALAPPDATA%\AppFotos (como siempre). En el móvil:
             // la carpeta privada de la app.
@@ -1351,6 +1483,8 @@ pub fn run() {
                 receiver: Mutex::new(None),
                 content_running: Arc::new(AtomicBool::new(false)),
                 faces_running: Arc::new(AtomicBool::new(false)),
+                tg_running: Arc::new(AtomicBool::new(false)),
+                tg_cancel: Arc::new(AtomicBool::new(false)),
             });
             Ok(())
         })
@@ -1413,6 +1547,16 @@ pub fn run() {
             set_private,
             backup_plan,
             backup_start,
+            tg_check_token,
+            tg_find_chat,
+            tg_setup,
+            tg_status,
+            tg_set_auto,
+            tg_forget,
+            tg_cancel,
+            tg_upload_start,
+            tg_restore_plan,
+            tg_restore_start,
             receive_start,
             receive_stop,
             find_computers,

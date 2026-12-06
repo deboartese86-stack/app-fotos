@@ -3,6 +3,8 @@ name: App Android
 on:
   push:
     branches: [main]
+  # En las PR solo se compila y se comprueba el APK (no se publica nada).
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -72,6 +74,7 @@ jobs:
           path: out/*.apk
           if-no-files-found: error
       - name: Publicar en «Releases» (enlace de descarga directa)
+        if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

@@ -97,6 +97,9 @@ pub fn scan(
     on_progress(&progress);
 
     // 2. Procesar en lotes para que el catálogo se guarde a menudo.
+    // Lo que ya está en el catálogo, de una vez (mucho más rápido que
+    // preguntar archivo por archivo cuando casi nada ha cambiado).
+    let known = catalog.files_of_volume(volume_id)?;
     catalog.begin()?;
     let mut batch_start = std::time::Instant::now();
     for (i, (path, kind)) in candidates.iter().enumerate() {
@@ -109,7 +112,7 @@ pub fn scan(
         progress.current = rel.clone();
         on_progress(&progress);
 
-        process_file(catalog, volume_id, path, &rel, *kind, opts, gen, &mut report)?;
+        process_file(catalog, volume_id, path, &rel, known.get(&rel), *kind, opts, gen, &mut report)?;
 
         // Guardar a menudo (cada 25 archivos o cada segundo) para no tener el
         // catálogo reservado mucho rato mientras se crean miniaturas de vídeo:
@@ -125,8 +128,11 @@ pub fn scan(
     // 3. Solo si el escaneo terminó: lo que no se ha visto ya no está.
     if !report.cancelled {
         report.missing = catalog.mark_missing(volume_id, &rel_folder, gen)?;
-        // Lugares y álbumes virtuales (solo en el catálogo).
-        crate::places::update_albums(catalog)?;
+        // Lugares y álbumes virtuales (solo en el catálogo). Si nada cambió no
+        // hace falta recalcularlos (así la búsqueda automática es ligera).
+        if report.added + report.updated + report.duplicates + report.missing > 0 {
+            crate::places::update_albums(catalog)?;
+        }
         progress.done = progress.total;
         progress.current.clear();
         on_progress(&progress);
@@ -140,6 +146,7 @@ fn process_file(
     volume_id: i64,
     path: &Path,
     rel: &str,
+    known: Option<&crate::catalog::FileRow>,
     kind: MediaKind,
     opts: &ScanOptions,
     gen: i64,
@@ -161,7 +168,7 @@ fn process_file(
         .unwrap_or(0);
 
     // Sin cambios: no se vuelve a leer.
-    let existing = catalog.file(volume_id, rel)?;
+    let existing = known.cloned();
     if let Some(f) = &existing {
         if f.size == size && f.mtime_ns == mtime_ns && f.status == "ok" {
             catalog.touch_file(f.id, gen)?;

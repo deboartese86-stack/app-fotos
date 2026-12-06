@@ -15,6 +15,10 @@ pub enum DateSource {
     Filename,
     /// Fecha de modificación del archivo: aproximada.
     File,
+    /// Fecha guardada por Google Fotos (archivo `.json` de Google Takeout).
+    Google,
+    /// Fecha de grabación guardada dentro del vídeo (MP4/MOV).
+    Video,
 }
 
 impl DateSource {
@@ -23,10 +27,22 @@ impl DateSource {
             DateSource::Exif => "exif",
             DateSource::Filename => "filename",
             DateSource::File => "file",
+            DateSource::Google => "google",
+            DateSource::Video => "video",
         }
     }
     pub fn is_approx(self) -> bool {
-        !matches!(self, DateSource::Exif)
+        matches!(self, DateSource::File | DateSource::Filename)
+    }
+    /// Cuanto más alto, más fiable. Sirve para mejorar la fecha de una foto
+    /// ya catalogada cuando aparece otra copia con mejor información.
+    pub fn rank(s: &str) -> u8 {
+        match s {
+            "exif" => 4,
+            "google" | "video" => 3,
+            "filename" => 1,
+            _ => 0,
+        }
     }
 }
 
@@ -41,9 +57,21 @@ pub struct PhotoMeta {
 }
 
 pub const IMAGE_EXT: &[&str] = &[
-    "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "tif", "tiff", "dng",
+    "jpg", "jpeg", "jpe", "jfif", "png", "heic", "heif", "hif", "avif", "webp", "gif", "bmp", "tif",
+    "tiff",
+    // RAW de cámaras y del modo «Pro» de los móviles: se muestra la vista
+    // previa JPEG que llevan dentro.
+    "dng", "cr2", "cr3", "nef", "nrw", "arw", "orf", "rw2", "raf", "pef", "srw",
 ];
-pub const VIDEO_EXT: &[&str] = &["mp4", "mov", "3gp", "m4v", "mkv", "webm"];
+pub const VIDEO_EXT: &[&str] = &[
+    "mp4", "mov", "3gp", "3g2", "m4v", "mkv", "webm", "avi", "wmv", "mpg", "mpeg", "mts", "m2ts",
+];
+
+/// Formatos que el visor web no sabe mostrar: se enseña una copia JPEG.
+pub const NEEDS_PREVIEW_EXT: &[&str] = &[
+    "heic", "heif", "hif", "tif", "tiff", "dng", "cr2", "cr3", "nef", "nrw", "arw", "orf", "rw2",
+    "raf", "pef", "srw",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {

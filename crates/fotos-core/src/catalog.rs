@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
 
-use crate::metadata::{MediaKind, PhotoMeta};
+use crate::metadata::{DateSource, MediaKind, PhotoMeta};
 use crate::volume::VolumeInfo;
 use crate::Result;
 
@@ -41,6 +41,11 @@ pub struct FileRow {
     pub mtime_ns: i64,
     pub status: String,
     pub photo_id: Option<i64>,
+    /// Versión de la app que leyó el archivo (ver `scanner::META_VER`).
+    pub meta_ver: i64,
+    /// Sin vista previa o con fecha aproximada: vale la pena volver a leerlo
+    /// con una versión que sepa más.
+    pub improvable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -440,7 +445,7 @@ impl Catalog {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, size, mtime_ns, status, photo_id FROM files
+                "SELECT id, size, mtime_ns, status, photo_id, meta_ver FROM files
                  WHERE volume_id = ?1 AND rel_path = ?2",
                 params![volume_id, rel_path],
                 |r| {
@@ -450,6 +455,8 @@ impl Catalog {
                         mtime_ns: r.get(2)?,
                         status: r.get(3)?,
                         photo_id: r.get(4)?,
+                        meta_ver: r.get(5)?,
+                        improvable: false,
                     })
                 },
             )
@@ -459,12 +466,24 @@ impl Catalog {
     /// Todos los archivos conocidos de una unidad, por ruta relativa.
     pub fn files_of_volume(&self, volume_id: i64) -> Result<std::collections::HashMap<String, FileRow>> {
         let mut st = self.conn.prepare(
-            "SELECT rel_path, id, size, mtime_ns, status, photo_id FROM files WHERE volume_id = ?1",
+            "SELECT f.rel_path, f.id, f.size, f.mtime_ns, f.status, f.photo_id, f.meta_ver,
+                    p.id IS NULL
+                    OR (p.kind = 'image' AND p.thumb IS NULL)
+                    OR (p.kind = 'video' AND p.date_source IN ('file', 'filename'))
+             FROM files f LEFT JOIN photos p ON p.id = f.photo_id WHERE f.volume_id = ?1",
         )?;
         let rows = st.query_map([volume_id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                FileRow { id: r.get(1)?, size: r.get(2)?, mtime_ns: r.get(3)?, status: r.get(4)?, photo_id: r.get(5)? },
+                FileRow {
+                    id: r.get(1)?,
+                    size: r.get(2)?,
+                    mtime_ns: r.get(3)?,
+                    status: r.get(4)?,
+                    photo_id: r.get(5)?,
+                    meta_ver: r.get(6)?,
+                    improvable: r.get(7)?,
+                },
             ))
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -495,10 +514,34 @@ impl Catalog {
         {
             if let Some(t) = thumb {
                 self.conn.execute(
-                    "UPDATE photos SET thumb = COALESCE(thumb, ?2), sharpness = COALESCE(sharpness, ?3)
+                    "UPDATE photos SET thumb = COALESCE(thumb, ?2), sharpness = COALESCE(sharpness, ?3),
+                        width = COALESCE(width, ?4), height = COALESCE(height, ?5)
                      WHERE id = ?1",
-                    params![id, t, sharpness],
+                    params![id, t, sharpness, dims.map(|d| d.0), dims.map(|d| d.1)],
                 )?;
+            }
+            // Otra copia (o una versión nueva de la app) sabe más de la foto:
+            // mejor fecha o lugar. La fecha corregida por el usuario no se toca.
+            let (src, has_gps): (String, bool) = self.conn.query_row(
+                "SELECT date_source, lat IS NOT NULL FROM photos WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if let (Some(t), Some(ds)) = (&meta.taken_at, meta.date_source) {
+                if DateSource::rank(ds.as_str()) > DateSource::rank(&src) {
+                    self.conn.execute(
+                        "UPDATE photos SET taken_at = ?2, date_source = ?3 WHERE id = ?1",
+                        params![id, t, ds.as_str()],
+                    )?;
+                }
+            }
+            if !has_gps {
+                if let (Some(lat), Some(lon)) = (meta.lat, meta.lon) {
+                    self.conn.execute(
+                        "UPDATE photos SET lat = ?2, lon = ?3, place_checked = 0 WHERE id = ?1",
+                        params![id, lat, lon],
+                    )?;
+                }
             }
             return Ok((id, true));
         }
@@ -534,12 +577,13 @@ impl Catalog {
         gen: i64,
     ) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO files (volume_id, rel_path, size, mtime_ns, photo_id, status, error, scan_gen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO files (volume_id, rel_path, size, mtime_ns, photo_id, status, error, scan_gen, meta_ver)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(volume_id, rel_path) DO UPDATE SET
                 size = excluded.size, mtime_ns = excluded.mtime_ns, photo_id = excluded.photo_id,
-                status = excluded.status, error = excluded.error, scan_gen = excluded.scan_gen",
-            params![volume_id, rel_path, size, mtime_ns, photo_id, status, error, gen],
+                status = excluded.status, error = excluded.error, scan_gen = excluded.scan_gen,
+                meta_ver = excluded.meta_ver",
+            params![volume_id, rel_path, size, mtime_ns, photo_id, status, error, gen, crate::scanner::META_VER],
         )?;
         Ok(self.conn.query_row(
             "SELECT id FROM files WHERE volume_id = ?1 AND rel_path = ?2",
@@ -1756,6 +1800,12 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     if !cols.iter().any(|c| c == "review_ok") {
         conn.execute_batch("ALTER TABLE photos ADD COLUMN review_ok INTEGER NOT NULL DEFAULT 0")?;
+    }
+    let has_ver: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'meta_ver'")?
+        .exists([])?;
+    if !has_ver {
+        conn.execute_batch("ALTER TABLE files ADD COLUMN meta_ver INTEGER NOT NULL DEFAULT 0")?;
     }
     Ok(())
 }

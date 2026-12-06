@@ -13,6 +13,7 @@ heic-decoder = "0.1.1"
 jxl-oxide = { version = "0.12", features = ["image"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 walkdir = "2"
+jpeg-decoder = { version = "0.3", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"

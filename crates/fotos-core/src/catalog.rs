@@ -642,18 +642,19 @@ impl Catalog {
 
     fn timeline_ex(&self, volume_id: Option<i64>, private: bool) -> Result<Vec<PhotoRow>> {
         let mut st = self.conn.prepare(
-            "SELECT p.id, p.hash, p.kind, COALESCE(p.user_taken_at, p.taken_at),
+            // Los archivos de cada foto se agrupan de una vez (antes, tres
+            // subconsultas por foto: más del doble de lento con miles de fotos).
+            "WITH fo AS (
+                SELECT f.photo_id AS pid, MIN(f.rel_path) AS rel, MAX(v.connected) AS con,
+                       MAX(f.size) AS size, MAX(?1 IS NULL OR f.volume_id = ?1) AS inv
+                FROM files f JOIN volumes v ON v.id = f.volume_id
+                WHERE f.status = 'ok' GROUP BY f.photo_id)
+             SELECT p.id, p.hash, p.kind, COALESCE(p.user_taken_at, p.taken_at),
                     CASE WHEN p.user_taken_at IS NOT NULL THEN 'manual' ELSE p.date_source END,
-                    p.lat, p.lon, p.width, p.height, p.thumb,
-                    (SELECT f.rel_path FROM files f WHERE f.photo_id = p.id AND f.status = 'ok' ORDER BY f.rel_path LIMIT 1),
-                    NOT EXISTS (SELECT 1 FROM files f JOIN volumes v ON v.id = f.volume_id
-                                WHERE f.photo_id = p.id AND f.status = 'ok' AND v.connected = 1),
-                    p.user_rotation, p.place, p.favorite,
-                    (SELECT f.size FROM files f WHERE f.photo_id = p.id AND f.status = 'ok' LIMIT 1)
-             FROM photos p
-             WHERE EXISTS (SELECT 1 FROM files f WHERE f.photo_id = p.id AND f.status = 'ok'
-                           AND (?1 IS NULL OR f.volume_id = ?1))
-               AND p.private = ?2
+                    p.lat, p.lon, p.width, p.height, p.thumb, fo.rel, NOT fo.con,
+                    p.user_rotation, p.place, p.favorite, fo.size
+             FROM fo JOIN photos p ON p.id = fo.pid
+             WHERE fo.inv AND p.private = ?2
              ORDER BY COALESCE(p.user_taken_at, p.taken_at) DESC, p.id DESC",
         )?;
         let rows = st.query_map(params![volume_id, private], |r| {

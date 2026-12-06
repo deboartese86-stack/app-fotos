@@ -57,6 +57,12 @@ fn safe_name(raw: &str) -> String {
     }
     n
 }
+/// ¿Es una foto o un vídeo que la app conoce (por la extensión)?
+fn is_media_name(name: &str) -> bool {
+    let ext = Path::new(name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    crate::metadata::IMAGE_EXT.contains(&ext.as_str()) || crate::metadata::VIDEO_EXT.contains(&ext.as_str())
+}
+
 const MESES: [&str; 12] = [
     "01 enero", "02 febrero", "03 marzo", "04 abril", "05 mayo", "06 junio",
     "07 julio", "08 agosto", "09 septiembre", "10 octubre", "11 noviembre", "12 diciembre",
@@ -230,8 +236,12 @@ fn handle(
                 return respond(&mut out, "507 Insufficient Storage", "sin espacio");
             }
             let name = safe_name(&h.get("x-name").cloned().unwrap_or_default());
+            if !is_media_name(&name) {
+                // Solo fotos y vídeos: nunca programas, accesos directos ni otros archivos.
+                return respond(&mut out, "415 Unsupported Media Type", "tipo");
+            }
             let date = h.get("x-date").cloned().unwrap_or_default();
-            let sub = if date.len() >= 7 && date.is_char_boundary(7) && date[..4].chars().all(|c| c.is_ascii_digit()) {
+            let sub = if date.len() >= 7 && date.is_char_boundary(7) && date[..4].chars().all(|c| c.is_ascii_digit()) && date.is_char_boundary(5) {
                 let m: usize = date[5..7].parse().unwrap_or(1);
                 format!("{}/{}", &date[..4], MESES[(m.max(1) - 1).min(11)])
             } else {
@@ -431,6 +441,7 @@ pub fn send_file(addr: &str, code: &str, path: &Path, hash: &str, date: Option<&
         (200, _) => Ok(true),
         (403, _) => Err("El código no es correcto.".into()),
         (507, _) => Err("El ordenador no tiene espacio suficiente.".into()),
+        (415, _) => Err("El ordenador solo acepta fotos y vídeos.".into()),
         (c, b) => Err(format!("El ordenador respondió {c}: {b}")),
     }
 }
@@ -481,6 +492,8 @@ mod tests {
         assert_eq!(safe_name(".."), "foto");
         assert_eq!(safe_name(""), "foto");
         assert_eq!(new_code().len(), 6);
+        assert!(is_media_name("IMG_1.JPG") && is_media_name("v.mp4") && is_media_name("x.heic"));
+        assert!(!is_media_name("virus.exe") && !is_media_name("a.lnk") && !is_media_name("foto"));
     }
 
     #[test]

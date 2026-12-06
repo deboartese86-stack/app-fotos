@@ -16,6 +16,11 @@ perms = """
 """
 if "MANAGE_EXTERNAL_STORAGE" not in s:
     s = re.sub(r"(<manifest[^>]*>)", lambda m: m.group(1) + perms, s, count=1)
+# Sin copia automática de Android/Google: los datos de la app (catálogo, clave
+# de la copia de Telegram) no salen del teléfono.
+s = re.sub(r'\s*android:allowBackup="[^"]*"', "", s)
+s = re.sub(r'\s*android:fullBackupContent="[^"]*"', "", s)
+s = s.replace("<application", '<application android:allowBackup="false" android:fullBackupContent="false"', 1)
 if "requestLegacyExternalStorage" not in s:
     s = s.replace("<application", '<application android:requestLegacyExternalStorage="true"', 1)
 provider = """

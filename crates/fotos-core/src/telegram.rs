@@ -249,6 +249,12 @@ impl Bot {
         format!("{}/bot{}/{method}", self.api, self.token)
     }
 
+    /// Quita el código del bot de un mensaje de error (las direcciones de
+    /// Telegram lo llevan dentro y no debe verse en pantalla).
+    fn hide_token(&self, msg: String) -> String {
+        if self.token.is_empty() { msg } else { msg.replace(&self.token, "<código del bot>") }
+    }
+
     /// Llama a un método y devuelve `result`. Reintenta si Telegram pide
     /// esperar (429) o si falla la red.
     fn call(&self, method: &str, send: &dyn Fn(&ureq::Agent, &str) -> std::result::Result<ureq::Response, ureq::Error>) -> Result<Value> {
@@ -259,7 +265,7 @@ impl Bot {
             let (body, net_err): (Option<Value>, Option<String>) = match r {
                 Ok(resp) => (resp.into_json::<Value>().ok(), None),
                 Err(ureq::Error::Status(_, resp)) => (resp.into_json::<Value>().ok(), None),
-                Err(e) => (None, Some(e.to_string())),
+                Err(e) => (None, Some(self.hide_token(e.to_string()))),
             };
             if let Some(b) = body {
                 if b["ok"].as_bool() == Some(true) {
@@ -342,10 +348,10 @@ impl Bot {
                     let mut buf = Vec::new();
                     match resp.into_reader().take(64 * 1024 * 1024).read_to_end(&mut buf) {
                         Ok(_) => return Ok(buf),
-                        Err(e) => last = e.to_string(),
+                        Err(e) => last = self.hide_token(e.to_string()),
                     }
                 }
-                Err(e) => last = e.to_string(),
+                Err(e) => last = self.hide_token(e.to_string()),
             }
             std::thread::sleep(Duration::from_secs(4 * t));
         }
@@ -874,7 +880,8 @@ fn safe_name(n: &str) -> String {
 
 fn restore_one(bot: &Bot, key: &[u8; 32], e: &Entry, root: &Path) -> Result<PathBuf> {
     let sub = match e.d.as_deref() {
-        Some(d) if d.len() >= 7 && d.is_char_boundary(7) => {
+        // Solo «AAAA-MM…» con cifras: nunca se usa otra cosa como nombre de carpeta.
+        Some(d) if d.len() >= 7 && d.is_char_boundary(7) && d[..4].chars().all(|c| c.is_ascii_digit()) && d.is_char_boundary(5) => {
             let m: usize = d[5..7].parse().unwrap_or(1);
             root.join(&d[..4]).join(MESES[(m.max(1) - 1).min(11)])
         }

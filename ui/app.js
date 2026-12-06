@@ -145,7 +145,7 @@ async function loadPhotos() {
     if (S.reviewTab === "parecidas") {
       const all = await invoke("timeline", { volumeId: null });
       const byId = new Map(all.map((p) => [p.id, p]));
-      S.similarGroups = S.similar.map((g) => g.map((id) => byId.get(id)).filter(Boolean)).filter((g) => g.length > 1);
+      S.similarGroups = S.similar.map((g) => Object.assign(g.ids.map((id) => byId.get(id)).filter(Boolean), { kind: g.kind })).filter((g) => g.length > 1);
       S.shown = S.similarGroups.flat();
       return renderView();
     }
@@ -1137,22 +1137,28 @@ function renderReview(v) {
   }
   if (S.reviewTab === "parecidas") {
     const G = S.similarGroups || [];
-    v.append(el("p", { class: "hint" }, "Ráfagas de fotos casi iguales hechas en pocos segundos. La primera de cada grupo es la más nítida. Nada se borra solo: tú eliges."));
+    v.append(el("p", { class: "hint" }, "Fotos casi iguales: la misma foto guardada varias veces (por ejemplo, la original y la que reduce WhatsApp o Google Fotos, una editada o en otro formato) y ráfagas hechas en pocos segundos. La app propone conservar la primera de cada grupo. Nada se borra solo: tú eliges."));
     if (!G.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "No hay fotos parecidas. Si acabas de añadir fotos, la app aún puede estar mirándolas."));
     v.classList.add("selecting");
     let i = 0;
     for (const g of G) {
+      const isVersion = g.kind === "version";
       const rest = g.slice(1).map((p) => p.id);
+      const res = (p) => (p.width && p.height ? `${p.width} × ${p.height}` : "");
       const grid = el("div", { class: "grid" }, g.map((p, k) => {
         const t = tile(p, i++);
+        if (isVersion) {
+          const info = [res(p), p.size ? fmtSize(p.size) : ""].filter(Boolean).join(" · ");
+          return el("div", { class: "blur-item" }, t, el("span", { class: "muted small" }, k === 0 ? `Mejor calidad${info ? ` · ${info}` : ""}` : info));
+        }
         return k === 0 ? el("div", { class: "blur-item" }, t, el("span", { class: "muted small" }, "La más nítida")) : t;
       }));
       v.append(el("div", { class: "similar-group" },
         el("div", { class: "sortbar" },
-          el("strong", {}, `${g.length} fotos parecidas`), el("span", { class: "muted" }, g[0].date ? cap(fmtDay.format(parseDate(g[0].date))) : ""),
+          el("strong", {}, isVersion ? `La misma foto, ${g.length} versiones` : `${g.length} fotos parecidas`), el("span", { class: "muted" }, g[0].date ? cap(fmtDay.format(parseDate(g[0].date))) : ""),
           el("span", { class: "grow" }),
-          el("button", { class: "btn small", onclick: () => { rest.forEach((id) => S.selected.add(id)); updateSelection(); toast("Seleccionadas. Revisa y pulsa «Eliminar» arriba si quieres quitarlas."); } }, "Seleccionar todas menos la primera"),
-          el("button", { class: "btn small ghost", onclick: () => safe(async () => { await invoke("similar_ok", { photoIds: g.map((p) => p.id) }); await loadPhotos(); toast("Quitadas de la lista. Las fotos no se han tocado."); }) }, "Están bien")),
+          el("button", { class: "btn small", onclick: () => { rest.forEach((id) => S.selected.add(id)); updateSelection(); toast("Seleccionadas. Revisa y pulsa «Eliminar» arriba si quieres quitarlas."); } }, isVersion ? "Seleccionar las de peor calidad" : "Seleccionar todas menos la primera"),
+          el("button", { class: "btn small ghost", onclick: () => safe(async () => { await invoke("similar_ok", { photoIds: g.map((p) => p.id) }); await loadPhotos(); toast("Quitadas de la lista. Las fotos no se han tocado."); }) }, isVersion ? "No son la misma" : "Están bien")),
         grid));
     }
     return;

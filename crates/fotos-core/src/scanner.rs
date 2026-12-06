@@ -24,6 +24,13 @@ use crate::Result;
 /// Las fotos se leen enteras en memoria; por encima de este tamaño (vídeos
 /// grandes) solo se calcula el hash en bloques.
 const MAX_IN_MEMORY: u64 = 64 * 1024 * 1024;
+/// Las fotos (panorámicas, TIFF, RAW) se leen enteras hasta este tamaño.
+const MAX_IMAGE_IN_MEMORY: u64 = 400 * 1024 * 1024;
+
+/// Versión de la lectura de metadatos y miniaturas. Al subirla, los archivos
+/// que quedaron sin vista previa o con fecha aproximada se vuelven a leer una
+/// vez (p. ej. HEIC y vídeos, que antes no se leían bien).
+pub const META_VER: i64 = 2;
 
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
@@ -100,6 +107,7 @@ pub fn scan(
     // Lo que ya está en el catálogo, de una vez (mucho más rápido que
     // preguntar archivo por archivo cuando casi nada ha cambiado).
     let known = catalog.files_of_volume(volume_id)?;
+    let mut takeout: Option<(PathBuf, crate::takeout::DirIndex)> = None;
     catalog.begin()?;
     let mut batch_start = std::time::Instant::now();
     for (i, (path, kind)) in candidates.iter().enumerate() {
@@ -112,7 +120,7 @@ pub fn scan(
         progress.current = rel.clone();
         on_progress(&progress);
 
-        process_file(catalog, volume_id, path, &rel, known.get(&rel), *kind, opts, gen, &mut report)?;
+        process_file(catalog, volume_id, path, &rel, known.get(&rel), *kind, opts, gen, &mut report, &mut takeout)?;
 
         // Guardar a menudo (cada 25 archivos o cada segundo) para no tener el
         // catálogo reservado mucho rato mientras se crean miniaturas de vídeo:
@@ -151,6 +159,7 @@ fn process_file(
     opts: &ScanOptions,
     gen: i64,
     report: &mut ScanReport,
+    takeout: &mut Option<(PathBuf, crate::takeout::DirIndex)>,
 ) -> Result<()> {
     let md = match std::fs::metadata(path) {
         Ok(m) => m,
@@ -170,7 +179,9 @@ fn process_file(
     // Sin cambios: no se vuelve a leer.
     let existing = known.cloned();
     if let Some(f) = &existing {
-        if f.size == size && f.mtime_ns == mtime_ns && f.status == "ok" {
+        // …salvo que una versión anterior de la app no supiera leerlo bien.
+        let retry = f.meta_ver < META_VER && f.improvable;
+        if f.size == size && f.mtime_ns == mtime_ns && f.status == "ok" && !retry {
             catalog.touch_file(f.id, gen)?;
             report.unchanged += 1;
             return Ok(());
@@ -178,12 +189,43 @@ fn process_file(
     }
 
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    match read_and_hash(path, md.len()) {
+    let limit = if kind == MediaKind::Image { MAX_IMAGE_IN_MEMORY } else { MAX_IN_MEMORY };
+    match read_and_hash(path, md.len(), limit) {
         Ok((hash, bytes)) => {
-            let meta = match &bytes {
+            let mut meta = match &bytes {
                 Some(b) => metadata::read_meta(b, &name, mtime),
                 None => metadata::read_meta(&[], &name, mtime),
             };
+            if kind == MediaKind::Video {
+                if let Some(v) = crate::video::read(path) {
+                    if let Some(t) = v.taken_at {
+                        meta.taken_at = Some(t);
+                        meta.date_source = Some(metadata::DateSource::Video);
+                    }
+                    if meta.lat.is_none() && v.lat.is_some() {
+                        meta.lat = v.lat;
+                        meta.lon = v.lon;
+                    }
+                }
+            }
+            // Fotos de Google Takeout: fecha y lugar del `.json` que las acompaña.
+            if let Some(dir) = path.parent() {
+                if takeout.as_ref().map(|(d, _)| d.as_path()) != Some(dir) {
+                    *takeout = Some((dir.to_path_buf(), crate::takeout::DirIndex::load(dir)));
+                }
+                if let Some(g) = takeout.as_ref().and_then(|(_, idx)| idx.lookup(&name)) {
+                    if meta.date_source != Some(metadata::DateSource::Exif) {
+                        if let Some(t) = &g.taken_at {
+                            meta.taken_at = Some(t.clone());
+                            meta.date_source = Some(metadata::DateSource::Google);
+                        }
+                    }
+                    if meta.lat.is_none() && g.lat.is_some() {
+                        meta.lat = g.lat;
+                        meta.lon = g.lon;
+                    }
+                }
+            }
             let thumb_file = thumbs::thumb_path(&opts.thumbs_dir, &hash);
             let mut dims = None;
             let mut thumb = None;
@@ -221,9 +263,9 @@ fn process_file(
 
 /// Lee el archivo en modo solo lectura. Devuelve el hash BLAKE3 y, si es
 /// razonablemente pequeño, los bytes para extraer metadatos y miniatura.
-fn read_and_hash(path: &Path, len: u64) -> std::io::Result<(String, Option<Vec<u8>>)> {
+fn read_and_hash(path: &Path, len: u64, limit: u64) -> std::io::Result<(String, Option<Vec<u8>>)> {
     let mut f = File::open(path)?;
-    if len <= MAX_IN_MEMORY {
+    if len <= limit {
         let mut buf = Vec::with_capacity(len as usize);
         f.read_to_end(&mut buf)?;
         if buf.is_empty() {

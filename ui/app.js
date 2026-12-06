@@ -10,7 +10,7 @@ const READ_ONLY = new Set(["timeline", "overview", "places", "locations", "folde
   "review", "similar", "platform", "storage_roots", "trash_list", "space", "original_path", "version", "content_status",
   "content_search", "faces_status", "persons", "my_albums", "private_status", "sent_photo_ids", "documents", "low_space",
   "check_drives", "auto_scan", "read_original", "delete_preview", "move_plan", "backup_plan", "send_plan", "find_computers",
-  "content_start", "faces_start", "cancel_scan"]);
+  "content_start", "faces_start", "cancel_scan", "preview_path"]);
 let timelineCache = null;
 function dropTimelineCache() { timelineCache = null; }
 const invoke = (cmd, args) => {
@@ -23,6 +23,8 @@ const invoke = (cmd, args) => {
   return rawInvoke(cmd, args);
 };
 const listen = (ev, cb) => T.event.listen(ev, cb);
+// Formatos que el visor web no muestra: la app prepara una copia JPEG para verlos.
+const NEEDS_PREVIEW = /\.(heic|heif|hif|dng|tiff?|cr2|cr3|nef|nrw|arw|orf|rw2|raf|pef|srw)$/i;
 const fileSrc = (p) => T.core.convertFileSrc(p);
 
 // ---------- estado ----------
@@ -102,6 +104,8 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 function sourceLabel(p) {
   switch (p.date_source) {
     case "exif": return "Fecha de la cámara";
+    case "google": return "Fecha guardada por Google Fotos";
+    case "video": return "Fecha de grabación del vídeo";
     case "manual": return "Fecha corregida por ti (solo en el catálogo)";
     case "filename": return "Fecha aproximada, deducida del nombre del archivo";
     default: return "Fecha aproximada, tomada de la fecha del archivo";
@@ -1391,7 +1395,7 @@ const hiRes = (() => {
     const p = data.get(t);
     if (!p || t.dataset.hi || !need()) return;
     t.dataset.hi = "1";
-    if (/\.(heic|heif|dng|tiff?)$/i.test(p.name || "")) return;  // el visor web no los muestra
+    if (NEEDS_PREVIEW.test(p.name || "")) return;  // el visor web no los muestra
     const path = await invoke("original_path", { photoId: p.id }).catch(() => null);
     const img = t.querySelector("img");
     if (!path || !img) return;
@@ -1546,9 +1550,22 @@ async function showCurrent() {
   if (path && p.kind === "video") {
     media.append(el("video", { src: fileSrc(path), controls: true, autoplay: true }));
   } else if (path) {
-    const img = el("img", { src: fileSrc(path), alt: p.name, class: p.rotation ? `rot${p.rotation}` : false });
-    // Si el WebView no sabe mostrar el formato (p. ej. HEIC), usamos la miniatura.
-    img.onerror = () => { if (p.thumb) img.src = fileSrc(p.thumb); };
+    // HEIC, RAW…: primero la miniatura y, en cuanto está lista, la copia grande.
+    const special = NEEDS_PREVIEW.test(p.name || "");
+    const img = el("img", { src: special && p.thumb ? fileSrc(p.thumb) : special ? "" : fileSrc(path), alt: p.name, class: p.rotation ? `rot${p.rotation}` : false });
+    let tried = false;
+    const usePreview = async () => {
+      if (tried) return;
+      tried = true;
+      img.onerror = () => { if (p.thumb && img.dataset.fb !== "thumb") { img.dataset.fb = "thumb"; img.src = fileSrc(p.thumb); } };
+      const big = await invoke("preview_path", { photoId: p.id }).catch(() => null);
+      if (S.shown[S.viewerIndex] !== p) return;
+      if (big) img.src = fileSrc(big);
+      else if (p.thumb) img.src = fileSrc(p.thumb);
+    };
+    // Si el WebView no sabe mostrar el archivo (p. ej. una HEIC con nombre .jpg).
+    img.onerror = () => usePreview();
+    if (special) usePreview();
     const wrap = el("div", { class: "zoomwrap" }, img);
     media.append(wrap);
     zoom.attach(wrap);
@@ -1639,7 +1656,8 @@ const videoThumbTried = new Set();
 let videoThumbBusy = false;
 function queueVideoThumbs(list) {
   for (const p of list) {
-    if (p.kind === "video" && !p.thumb && !p.offline && !videoThumbTried.has(p.id)) {
+    // Vídeos, y fotos que la app no supo abrir pero el visor web sí (AVIF…).
+    if (!p.thumb && !p.offline && !videoThumbTried.has(p.id) && (p.kind === "video" || (p.id > 0 && !NEEDS_PREVIEW.test(p.name || "")))) {
       videoThumbTried.add(p.id);
       videoThumbQueue.push(p);
     }
@@ -1653,7 +1671,7 @@ async function nextVideoThumb() {
   try {
     const path = await invoke("original_path", { photoId: p.id });
     if (path) {
-      const shot = await grabFrame(fileSrc(path));
+      const shot = await (p.kind === "video" ? grabFrame(fileSrc(path)) : grabImage(fileSrc(path)));
       if (shot) {
         const thumb = await invoke("save_video_thumb", { photoId: p.id, jpeg: shot.bytes, width: shot.w, height: shot.h });
         p.thumb = thumb; p.width ??= shot.w; p.height ??= shot.h;
@@ -1666,6 +1684,27 @@ async function nextVideoThumb() {
     }
   } catch {}
   setTimeout(nextVideoThumb, 50);
+}
+function grabImage(src) {
+  return new Promise((resolve) => {
+    const im = new Image();
+    im.crossOrigin = "anonymous";
+    const to = setTimeout(() => resolve(null), 15000);
+    im.onerror = () => { clearTimeout(to); resolve(null); };
+    im.onload = () => {
+      clearTimeout(to);
+      try {
+        const w = im.naturalWidth, h = im.naturalHeight;
+        if (!w || !h) return resolve(null);
+        const k = Math.min(1, 360 / Math.max(w, h));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+        c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+        c.toBlob(async (b) => resolve(b ? { bytes: Array.from(new Uint8Array(await b.arrayBuffer())), w, h } : null), "image/jpeg", 0.8);
+      } catch { resolve(null); }
+    };
+    im.src = src;
+  });
 }
 function grabFrame(src) {
   return new Promise((resolve) => {
@@ -2349,7 +2388,14 @@ async function openEditor() {
   if (!buf) return;
   let img;
   try { img = await createImageBitmap(new Blob([buf]), { imageOrientation: "from-image" }); }
-  catch { return toast("Este formato no se puede editar (por ejemplo HEIC)."); }
+  catch {
+    // HEIC, RAW…: se edita la copia JPEG que prepara la app (ya girada).
+    try {
+      const big = await invoke("preview_path", { photoId: p.id });
+      const blob = await (await fetch(fileSrc(big))).blob();
+      img = await createImageBitmap(blob, { imageOrientation: "none" });
+    } catch { return toast("Este formato no se puede editar."); }
+  }
   Object.assign(E, { img, photo: p, rot: p.rotation || 0, crop: { x: 0, y: 0, w: 1, h: 1 }, ratio: 0, b: 100, c: 100, s: 100 });
   ["b", "c", "s"].forEach((k) => ($(`e-${k}`).value = 100));
   $("editor").hidden = false;
@@ -2497,6 +2543,7 @@ function renderTools(v) {
     isMobile()
       ? card("M20 18c1.1 0 2-.9 2-2V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z", "Enviar al ordenador", "Pasa las fotos al PC por el WiFi de casa", () => safe(() => sendFlow([])))
       : card("M17 1H7a2 2 0 0 0-2 2v18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3a2 2 0 0 0-2-2zm0 18H7V5h10v14zm-5-3 4-4h-3V7h-2v5H8z", "Recibir del teléfono", "Guarda aquí las fotos del móvil por el WiFi de casa", () => safe(receiveFlow)),
+    isMobile() ? null : card(ICON_GOOGLE, "Unir Google Fotos", "Trae las fotos de una o varias cuentas de Google, ordenadas y sin repetir", () => safe(takeoutFlow)),
     card(ICON.lock, "Carpeta privada", S.priv?.has_pin ? "Protegida con tu PIN" : "Esconde fotos con un PIN", () => go({ kind: "privada" })),
     isMobile() ? card("M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z", "Papelera",
       sp && sp.trash_count ? `${sp.trash_count} fotos · se borran solas a los 30 días` : "Fotos eliminadas en los últimos 30 días", () => go({ kind: "papelera" })) : null,
@@ -2641,6 +2688,71 @@ listen("zip-done", async (e) => {
   } else {
     if (await confirmDialog("ZIP creado", paras, "Mostrar en el Explorador", null, false)) safe(() => invoke("reveal", { path: r.path }));
   }
+});
+
+// ---------- Google Fotos (Google Takeout) ----------
+const ICON_GOOGLE = "M21.35 11.1H12v2.98h5.35c-.23 1.4-1.66 4.1-5.35 4.1-3.22 0-5.85-2.67-5.85-5.96S8.78 6.26 12 6.26c1.83 0 3.06.78 3.76 1.45l2.56-2.47C16.68 3.7 14.54 2.75 12 2.75 6.9 2.75 2.75 6.9 2.75 12S6.9 21.25 12 21.25c5.34 0 8.88-3.75 8.88-9.04 0-.6-.07-1.07-.15-1.53z";
+async function takeoutFlow() {
+  const url = "https://takeout.google.com/settings/takeout/custom/photos";
+  const step = (n, text) => el("li", {}, el("strong", {}, `${n}. `), text);
+  let folderInstead = false;
+  const extra = el("div", { class: "takeout-guide" },
+    el("ol", { class: "steps" },
+      step(1, "Pulsa «Abrir Google Takeout» y entra con una de tus cuentas de Google. Ya sale marcado solo «Google Fotos»."),
+      step(2, "Baja hasta el final y pulsa el botón azul para seguir. Deja «Enviar enlace de descarga por correo», «Exportar una vez», tipo «.zip» y tamaño «50 GB». Pulsa «Crear exportación»."),
+      step(3, "Google te avisará por correo cuando esté lista (puede tardar unas horas o un par de días). Descarga todos los .zip al ordenador."),
+      step(4, "Repite con tus otras cuentas: en Takeout, pulsa tu foto arriba a la derecha y elige la otra cuenta."),
+      step(5, "Vuelve aquí y pulsa «Elegir los .zip»: la app los descomprime (una carpeta por cuenta) y añade las fotos."),
+    ),
+    el("p", { class: "hint" }, "La fecha y el lugar que guarda Google se leen de sus archivos .json, así todo queda bien ordenado. Una foto que esté en varias cuentas se ve una sola vez. Los .zip no se borran ni se cambian."),
+    el("div", { class: "row-btns" },
+      el("button", { class: "btn", onclick: (e) => { e.preventDefault(); invoke("plugin:opener|open_url", { url }).catch(() => toast(`Abre ${url} en el navegador`, 8000)); } }, icon(ICON_GOOGLE), "Abrir Google Takeout"),
+      el("button", { class: "btn", onclick: (e) => { e.preventDefault(); folderInstead = true; $("c-cancel").click(); } }, icon(ICON.folder), "Ya los descomprimí: elegir carpeta"),
+    ));
+  const go = await confirmDialog("Unir tus cuentas de Google Fotos", [], "Elegir los .zip", extra, false);
+  if (folderInstead) return pickFolder();
+  if (!go) return;
+  let zips = await invoke("plugin:dialog|open", {
+    options: { multiple: true, title: "Elige los .zip de Google Takeout (de todas tus cuentas)", filters: [{ name: "ZIP de Google Takeout", extensions: ["zip"] }] },
+  }).catch(() => null);
+  if (!zips) return;
+  if (!Array.isArray(zips)) zips = [zips];
+  if (!zips.length) return;
+  const okDest = await confirmDialog("¿Dónde guardo las fotos?", [
+    [`${zips.length} archivo${zips.length > 1 ? "s" : ""} .zip.`],
+    ["Elige una carpeta con espacio libre (lo mismo que ocupan los .zip), por ejemplo en un disco externo. Dentro se creará una carpeta por cada cuenta."],
+  ], "Elegir carpeta", null, false);
+  if (!okDest) return;
+  const dest = await invoke("plugin:dialog|open", { options: { directory: true, multiple: false, title: "Carpeta para las fotos de Google" } }).catch(() => null);
+  if (!dest) return;
+  await safe(async () => {
+    await invoke("takeout_extract", { zips, dest });
+    $("scanbar").hidden = false;
+    $("scan-title").textContent = "Descomprimiendo Google Fotos…";
+    $("scan-detail").textContent = "Los .zip no se cambian.";
+    $("scan-fill").style.width = "0";
+    $("btn-cancel").disabled = false;
+    $("btn-add").disabled = true;
+  });
+}
+listen("takeout-progress", (e) => {
+  const p = e.payload;
+  $("scanbar").hidden = false;
+  $("scan-title").textContent = p.total_bytes ? `Descomprimiendo Google Fotos: ${fmtSize(p.done_bytes)} de ${fmtSize(p.total_bytes)}` : "Descomprimiendo Google Fotos…";
+  $("scan-detail").textContent = p.current || "";
+  $("scan-fill").style.width = p.total_bytes ? `${(100 * p.done_bytes) / p.total_bytes}%` : "0";
+});
+listen("takeout-done", async (e) => {
+  const { report: r, error } = e.payload;
+  setScanning(false);
+  if (error) return toast(`No se pudo descomprimir: ${error}`, 10000);
+  if (r.bad_zips.length) toast(`No se pudieron abrir: ${r.bad_zips.join(", ")}. Puede que la descarga no terminara; vuelve a descargarlos.`, 12000);
+  if (r.cancelled) return toast("Cancelado. Lo ya descomprimido se queda; si vuelves a empezar, sigue donde lo dejó.", 8000);
+  if (!r.folders.length) return;
+  await safe(async () => {
+    await invoke("add_folders", { paths: r.folders });
+    setScanning(true);
+  });
 });
 
 // ---------- carpeta privada (con PIN) ----------

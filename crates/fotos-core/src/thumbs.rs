@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use image::{DynamicImage, ImageReader};
+use image::DynamicImage;
 
 pub const THUMB_SIZE: u32 = 360;
 
@@ -27,12 +27,8 @@ pub fn make_thumb(
     orientation: u32,
     out: &Path,
 ) -> Result<ThumbInfo, String> {
-    let img = ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?
-        .decode()
-        .map_err(|e| e.to_string())?;
-    let img = apply_orientation(img, orientation);
+    let d = crate::decode::decode(bytes)?;
+    let img = if d.oriented { d.img } else { apply_orientation(d.img, orientation) };
     let (width, height) = (img.width(), img.height());
     let sharpness = sharpness(&img);
     if !out.exists() {
@@ -46,6 +42,23 @@ pub fn make_thumb(
         std::fs::rename(&tmp, out).map_err(|e| e.to_string())?;
     }
     Ok(ThumbInfo { width, height, sharpness })
+}
+
+/// Copia JPEG grande (lado mayor `max`) para ver en el visor los formatos que
+/// la interfaz no sabe mostrar (HEIC, TIFF, RAW). Va a la carpeta de datos.
+pub fn make_preview(bytes: &[u8], orientation: u32, out: &Path, max: u32) -> Result<(), String> {
+    let d = crate::decode::decode(bytes)?;
+    let img = if d.oriented { d.img } else { apply_orientation(d.img, orientation) };
+    let img = if img.width().max(img.height()) > max { img.resize(max, max, image::imageops::FilterType::Triangle) } else { img };
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = out.with_extension("tmp");
+    let file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 90);
+    enc.encode_image(&img.to_rgb8()).map_err(|e| e.to_string())?;
+    drop(enc);
+    std::fs::rename(&tmp, out).map_err(|e| e.to_string())
 }
 
 /// Nitidez: varianza del laplaciano en escala de grises, a un tamaño fijo para

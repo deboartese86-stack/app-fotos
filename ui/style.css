@@ -533,3 +533,8 @@ body.mobile .person-move { bottom: calc(76px + env(safe-area-inset-bottom, 0px))
 .tg-check { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; font-size: 14px; }
 .tg-check input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
 .tg-link { margin-top: 10px; }
+.takeout-guide .steps { list-style: none; padding: 0; margin: 0 0 12px; display: flex; flex-direction: column; gap: 8px; }
+.takeout-guide .steps li { line-height: 1.4; }
+.takeout-guide .row-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.takeout-guide .row-btns .btn { display: inline-flex; align-items: center; gap: 6px; }
+.takeout-guide .row-btns svg { width: 18px; height: 18px; }

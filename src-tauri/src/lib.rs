@@ -456,6 +456,107 @@ fn original_path(state: State<AppState>, photo_id: i64) -> CmdResult<Option<Stri
 }
 
 
+/// Copia JPEG grande para ver en el visor las fotos que la interfaz no sabe
+/// mostrar (HEIC, TIFF, RAW…). Se guarda en la carpeta de datos, nunca junto
+/// al original, y se reutiliza. `None` si la unidad está desconectada.
+#[tauri::command]
+async fn preview_path(state: State<'_, AppState>, photo_id: i64) -> CmdResult<Option<String>> {
+    let (locs, hash) = {
+        let cat = state.catalog.lock().unwrap();
+        (cat.locations(photo_id).map_err(err)?, cat.photo_hash(photo_id).map_err(err)?.ok_or("No existe")?)
+    };
+    let Some(src) = locs.into_iter().filter(|l| l.connected).map(|l| PathBuf::from(l.full_path)).find(|p| p.is_file()) else {
+        return Ok(None);
+    };
+    let dir = state.data_dir.join("vistas");
+    let out = dir.join(format!("{hash}.jpg"));
+    if out.is_file() {
+        return Ok(Some(out.to_string_lossy().into_owned()));
+    }
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<Option<String>> {
+        let bytes = std::fs::read(&src).map_err(err)?;
+        let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let o = fotos_core::metadata::read_meta(&bytes, &name, std::time::SystemTime::UNIX_EPOCH).orientation;
+        fotos_core::thumbs::make_preview(&bytes, o, &out, 4096)
+            .map_err(|e| format!("No se puede abrir esta foto: {e}"))?;
+        prune_previews(&dir, 150);
+        Ok(Some(out.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Deja solo las `keep` vistas más recientes (ocupan espacio y se pueden rehacer).
+fn prune_previews(dir: &Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    if files.len() <= keep {
+        return;
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in files.into_iter().skip(keep) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+// ---------- Google Takeout ----------
+
+#[derive(Clone, Serialize)]
+struct TakeoutDone {
+    report: Option<fotos_core::takeout::ExtractReport>,
+    error: Option<String>,
+}
+
+/// Descomprime los .zip de Google Takeout en `dest` (una subcarpeta por
+/// cuenta). Al terminar, la interfaz añade esas carpetas al catálogo.
+#[tauri::command]
+fn takeout_extract(app: AppHandle, state: State<AppState>, zips: Vec<String>, dest: String) -> CmdResult<()> {
+    if zips.is_empty() {
+        return Err("Elige al menos un archivo .zip".into());
+    }
+    if state.scanning.load(Ordering::SeqCst) && state.quiet_scan.load(Ordering::SeqCst) {
+        // Se para la búsqueda automática de fotos nuevas (se repetirá más tarde).
+        state.cancel.store(true, Ordering::SeqCst);
+        for _ in 0..200 {
+            if !state.scanning.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    if state.scanning.swap(true, Ordering::SeqCst) {
+        return Err("Espera a que termine la tarea en curso.".into());
+    }
+    state.cancel.store(false, Ordering::SeqCst);
+    let scanning = state.scanning.clone();
+    let cancel = state.cancel.clone();
+    std::thread::spawn(move || {
+        let zips: Vec<PathBuf> = zips.into_iter().map(PathBuf::from).collect();
+        let done = match fotos_core::takeout::extract(&zips, Path::new(&dest), &cancel, |p| {
+            let _ = app.emit("takeout-progress", p);
+        }) {
+            Ok(r) => TakeoutDone { report: Some(r), error: None },
+            Err(e) => TakeoutDone { report: None, error: Some(e.to_string()) },
+        };
+        scanning.store(false, Ordering::SeqCst);
+        let _ = app.emit("takeout-done", done);
+    });
+    Ok(())
+}
+
+/// Añade varias carpetas a la vez (p. ej. una por cuenta de Google).
+#[tauri::command]
+fn add_folders(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> CmdResult<()> {
+    let list: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| p.is_dir()).collect();
+    if list.is_empty() {
+        return Err("No se encuentran las carpetas".into());
+    }
+    start_scan(app, &state, list, false)
+}
+
 // ---------- móvil y extras ----------
 
 #[derive(Serialize)]
@@ -723,7 +824,14 @@ fn backup_start(app: AppHandle, state: State<AppState>, dest: String, auto: Opti
 /// Pantalla completa para la presentación (en el ordenador).
 #[tauri::command]
 fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> CmdResult<()> {
-    window.set_fullscreen(on).map_err(err)
+    // En el teléfono no hay ventanas: allí lo hace el puente de Android.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return window.set_fullscreen(on).map_err(err);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (window, on);
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
@@ -1730,6 +1838,9 @@ pub fn run() {
             move_start,
             version,
             save_video_thumb,
+            preview_path,
+            takeout_extract,
+            add_folders,
             private_status,
             private_set_pin,
             private_unlock,

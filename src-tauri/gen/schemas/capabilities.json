@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Permisos de la ventana principal","local":true,"windows":["main"],"permissions":["core:default","dialog:allow-open","dialog:allow-save",{"identifier":"opener:allow-open-url","allow":[{"url":"https://t.me/*"}]}]}}
+{"default":{"identifier":"default","description":"Permisos de la ventana principal","local":true,"windows":["main"],"permissions":["core:default","dialog:allow-open","dialog:allow-save",{"identifier":"opener:allow-open-url","allow":[{"url":"https://t.me/*"},{"url":"https://takeout.google.com/*"}]}]}}

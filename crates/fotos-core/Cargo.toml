@@ -25,6 +25,9 @@ serde_json = "1"
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
+mega = { path = "../mega" }
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+url = "2"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 trash = "5"

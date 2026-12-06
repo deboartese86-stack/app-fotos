@@ -15,6 +15,7 @@ pub mod decode;
 pub mod delete;
 pub mod edit;
 pub mod error;
+pub mod mega;
 pub mod metadata;
 pub mod moving;
 pub mod paths;

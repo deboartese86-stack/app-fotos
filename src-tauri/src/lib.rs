@@ -604,20 +604,25 @@ fn save_video_thumb(state: State<AppState>, photo_id: i64, jpeg: Vec<u8>, width:
 
 // ---------- copia de seguridad ----------
 
+/// Calcula qué falta por copiar. Con su propia conexión al catálogo y fuera del
+/// hilo de la ventana: mirar miles de archivos no debe congelar la app.
 #[tauri::command]
-fn backup_plan(state: State<AppState>, dest: String) -> CmdResult<fotos_core::backup::BackupPlan> {
-    fotos_core::backup::plan(&state.catalog.lock().unwrap(), Path::new(&dest)).map_err(err)
+async fn backup_plan(state: State<'_, AppState>, dest: String) -> CmdResult<fotos_core::backup::BackupPlan> {
+    let cat = Catalog::open(&paths::catalog_path(&state.data_dir)).map_err(err)?;
+    fotos_core::backup::plan(&cat, Path::new(&dest)).map_err(err)
 }
 
 #[derive(Clone, Serialize)]
 struct BackupDone {
     report: Option<fotos_core::backup::BackupReport>,
     error: Option<String>,
+    /// La copia la empezó la app sola (copia automática).
+    auto: bool,
 }
 
 /// Copia (nunca mueve) cada foto una vez a la carpeta elegida; solo lo nuevo.
 #[tauri::command]
-fn backup_start(app: AppHandle, state: State<AppState>, dest: String) -> CmdResult<()> {
+fn backup_start(app: AppHandle, state: State<AppState>, dest: String, auto: Option<bool>) -> CmdResult<()> {
     if state.scanning.swap(true, Ordering::SeqCst) {
         return Err("Espera a que termine la tarea en curso.".into());
     }
@@ -625,20 +630,94 @@ fn backup_start(app: AppHandle, state: State<AppState>, dest: String) -> CmdResu
     let data_dir = state.data_dir.clone();
     let scanning = state.scanning.clone();
     let cancel = state.cancel.clone();
+    let vol = state.volumes.resolve(Path::new(&dest)).ok();
+    let auto = auto.unwrap_or(false);
     std::thread::spawn(move || {
         let done = match Catalog::open(&paths::catalog_path(&data_dir)) {
             Ok(cat) => match fotos_core::backup::run(&cat, Path::new(&dest), &cancel, |p| {
                 let _ = app.emit("backup-progress", p);
             }) {
-                Ok(r) => BackupDone { report: Some(r), error: None },
-                Err(e) => BackupDone { report: None, error: Some(e.to_string()) },
+                Ok(r) => {
+                    // Si es un destino automático, apuntar cuándo se hizo la última copia.
+                    if !r.cancelled {
+                        if let Some(v) = &vol {
+                            if let Ok(Some((key, rel))) = fotos_core::backup::auto_target_for(&cat, v, Path::new(&dest)) {
+                                let _ = fotos_core::backup::mark_auto_done(&cat, &key, &rel, &fotos_core::backup::now_iso(), r.copied);
+                            }
+                        }
+                    }
+                    BackupDone { report: Some(r), error: None, auto }
+                }
+                Err(e) => BackupDone { report: None, error: Some(e.to_string()), auto },
             },
-            Err(e) => BackupDone { report: None, error: Some(e.to_string()) },
+            Err(e) => BackupDone { report: None, error: Some(e.to_string()), auto },
         };
         scanning.store(false, Ordering::SeqCst);
         let _ = app.emit("backup-done", done);
     });
     Ok(())
+}
+
+/// Pantalla completa para la presentación (en el ordenador).
+#[tauri::command]
+fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> CmdResult<()> {
+    window.set_fullscreen(on).map_err(err)
+}
+
+#[derive(Serialize)]
+struct AutoTargetView {
+    #[serde(flatten)]
+    target: fotos_core::backup::AutoTarget,
+    /// Carpeta real ahora mismo (si la unidad está conectada).
+    dest: Option<String>,
+}
+
+/// Destinos de copia automática y si están conectados ahora.
+#[tauri::command]
+fn backup_auto_list(state: State<AppState>) -> CmdResult<Vec<AutoTargetView>> {
+    let present = state.volumes.connected();
+    let list = fotos_core::backup::auto_targets(&state.catalog.lock().unwrap()).map_err(err)?;
+    Ok(list
+        .into_iter()
+        .map(|t| {
+            let dest = fotos_core::backup::auto_dest(&t, &present).map(|d| d.to_string_lossy().into_owned());
+            AutoTargetView { target: t, dest }
+        })
+        .collect())
+}
+
+/// ¿Se copia sola cada vez que se conecta? Activa o desactiva ese destino.
+#[tauri::command]
+fn backup_auto_set(state: State<AppState>, dest: String, on: bool) -> CmdResult<()> {
+    let vol = state.volumes.resolve(Path::new(&dest)).map_err(err)?;
+    fotos_core::backup::set_auto(&state.catalog.lock().unwrap(), &vol, Path::new(&dest), on).map_err(err)
+}
+
+#[tauri::command]
+fn backup_auto_remove(state: State<AppState>, key: String, rel: String) -> CmdResult<()> {
+    fotos_core::backup::remove_auto(&state.catalog.lock().unwrap(), &key, &rel).map_err(err)
+}
+
+#[derive(Serialize)]
+struct AutoDue {
+    key: String,
+    label: String,
+    dest: String,
+    plan: fotos_core::backup::BackupPlan,
+}
+
+/// Destinos automáticos conectados ahora y lo que les falta por copiar.
+#[tauri::command]
+async fn backup_auto_due(state: State<'_, AppState>) -> CmdResult<Vec<AutoDue>> {
+    let present = state.volumes.connected();
+    let cat = Catalog::open(&paths::catalog_path(&state.data_dir)).map_err(err)?;
+    let mut out = Vec::new();
+    for t in fotos_core::backup::auto_targets(&cat).map_err(err)? {
+        let Some(dest) = fotos_core::backup::auto_dest(&t, &present) else { continue };
+        let plan = fotos_core::backup::plan(&cat, &dest).map_err(err)?;
+        out.push(AutoDue { key: t.key, label: t.label, dest: dest.to_string_lossy().into_owned(), plan });
+    }
+    Ok(out)
 }
 
 // ---------- pasar fotos del teléfono al ordenador ----------
@@ -1413,6 +1492,11 @@ pub fn run() {
             set_private,
             backup_plan,
             backup_start,
+            backup_auto_list,
+            backup_auto_set,
+            backup_auto_remove,
+            backup_auto_due,
+            set_fullscreen,
             receive_start,
             receive_stop,
             find_computers,

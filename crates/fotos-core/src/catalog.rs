@@ -380,8 +380,8 @@ impl Catalog {
     pub fn volumes(&self) -> Result<Vec<VolumeRow>> {
         let mut st = self.conn.prepare(
             "SELECT v.id, v.key, v.label, v.mount_root, v.removable, v.connected,
-                    (SELECT COUNT(DISTINCT f.photo_id) FROM files f
-                      WHERE f.volume_id = v.id AND f.status = 'ok')
+                    (SELECT COUNT(DISTINCT f.photo_id) FROM files f JOIN photos p ON p.id = f.photo_id
+                      WHERE f.volume_id = v.id AND f.status = 'ok' AND p.private = 0)
              FROM volumes v ORDER BY v.label",
         )?;
         let rows = st.query_map([], |r| {
@@ -930,12 +930,12 @@ impl Catalog {
                     MIN(COALESCE(p.user_taken_at, p.taken_at)), MAX(COALESCE(p.user_taken_at, p.taken_at)),
                     COUNT(p.id),
                     (SELECT p2.thumb FROM album_photos a2 JOIN photos p2 ON p2.id = a2.photo_id
-                      WHERE a2.album_id = al.id AND p2.thumb IS NOT NULL ORDER BY p2.lat IS NULL, p2.id LIMIT 1),
+                      WHERE a2.album_id = al.id AND p2.thumb IS NOT NULL AND p2.private = 0 ORDER BY p2.lat IS NULL, p2.id LIMIT 1),
                     (SELECT p2.user_rotation FROM album_photos a2 JOIN photos p2 ON p2.id = a2.photo_id
-                      WHERE a2.album_id = al.id AND p2.thumb IS NOT NULL ORDER BY p2.lat IS NULL, p2.id LIMIT 1)
+                      WHERE a2.album_id = al.id AND p2.thumb IS NOT NULL AND p2.private = 0 ORDER BY p2.lat IS NULL, p2.id LIMIT 1)
              FROM albums al
              JOIN album_photos a ON a.album_id = al.id
-             JOIN photos p ON p.id = a.photo_id AND {}
+             JOIN photos p ON p.id = a.photo_id AND p.private = 0 AND {}
              GROUP BY al.id
              ORDER BY 4 DESC",
             Self::VISIBLE
@@ -1050,7 +1050,7 @@ impl Catalog {
         let mut st = self.conn.prepare(
             "SELECT f.volume_id, v.label, v.connected, v.mount_root, f.rel_path, p.id, p.thumb
              FROM files f JOIN volumes v ON v.id = f.volume_id JOIN photos p ON p.id = f.photo_id
-             WHERE f.status = 'ok'
+             WHERE f.status = 'ok' AND p.private = 0
              ORDER BY COALESCE(p.user_taken_at, p.taken_at) DESC",
         )?;
         let mut map: HashMap<(i64, String), (FolderRow, std::collections::HashSet<i64>)> = HashMap::new();

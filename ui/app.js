@@ -206,9 +206,11 @@ async function loadPhotos() {
   } else if (k === "recuerdo") {
     const { day, from, to } = S.view;
     S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => {
+      if (!memoryOk(p)) return false;
       const d = ymd(p.date);
       return day ? d === day : d >= from && d <= to;
     });
+    S.photos.sort((x, y) => (y.date || "").localeCompare(x.date || ""));
   } else if (k === "favoritas") {
     S.photos = (await invoke("timeline", { volumeId: null })).filter((p) => p.favorite);
   } else if (k === "videos") {
@@ -389,7 +391,7 @@ function renderView() {
     v.append(el("div", { class: "section-head" }, el("h1", {}, "Carpeta privada"),
       el("button", { class: "btn", onclick: () => safe(async () => { await invoke("private_lock"); await loadPhotos(); }) }, icon(ICON.lock), "Cerrar"),
       el("button", { class: "btn ghost", onclick: changePin }, "Cambiar PIN")));
-    v.append(el("p", { class: "hint" }, "Estas fotos no aparecen en ninguna otra parte de App Fotos. Siguen en su carpeta de siempre (no se mueven)."));
+    v.append(el("p", { class: "hint" }, "Estas fotos no aparecen en ninguna otra parte de App Fotos. Siguen en su carpeta de siempre (no se mueven). Al salir de la app, la carpeta se cierra sola."));
     if (!S.photos.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "Aún no hay fotos. Selecciona fotos en cualquier vista y pulsa «Privada»."));
   }
   if (S.view.kind === "videos") {
@@ -431,16 +433,18 @@ function renderView() {
       el("h1", {}, S.view.title)));
   }
   if (S.view.kind === "recuerdo") {
-    v.append(el("div", { class: "section-head" },
+    v.append(el("div", { class: "section-head wrap" },
       el("button", { class: "btn ghost", onclick: () => go({ kind: "fotos" }) }, "← Fotos"),
-      el("h1", {}, S.view.title)));
+      el("h1", {}, S.view.title),
+      S.view.sub ? el("span", { class: "muted" }, S.view.sub) : null,
+      S.shown.length ? el("button", { class: "btn primary", onclick: () => startSlideshow(S.shown.length - 1, -1) }, icon(ICON.play), "Ver como presentación") : null));
   }
   if (S.view.kind === "fotos" && !$("search").value) {
     const mem = memories();
     if (mem.length) v.append(el("div", { class: "memories" }, ...mem.map((m) => el("button", {
-      class: "memory", onclick: () => go({ kind: "recuerdo", day: m.day, from: m.from, to: m.to, title: m.title }),
+      class: "memory", onclick: () => go({ kind: "recuerdo", day: m.day, from: m.from, to: m.to, title: m.title, sub: m.sub }),
     }, m.cover?.thumb ? el("img", { src: fileSrc(m.cover.thumb), alt: "", class: m.cover.rotation ? `rot${m.cover.rotation}` : false }) : null,
-      el("span", {}, el("strong", {}, m.title), el("small", {}, `${m.count} foto${m.count > 1 ? "s" : ""}`))))));
+      el("span", {}, el("strong", {}, m.title), el("small", {}, `${m.sub} · ${m.count} foto${m.count > 1 ? "s" : ""}`))))));
   }
   if (S.photos.length) v.append(sortBar());
 
@@ -469,11 +473,19 @@ function renderView() {
 
 /// «Un día como hoy»: fotos de este mismo día en años anteriores. Si ese año no
 /// hay fotos justo hoy, las de esta semana (tres días antes y después).
+/// Solo fotos con fecha fiable (de la cámara, del nombre o corregida a mano):
+/// la «fecha del archivo» suele ser el día en que se copió, no el de la foto.
+/// Se dejan fuera las capturas de pantalla.
+const isScreenshot = (p) => /screenshot|captura|screen_shot|schermata/i.test(p.name || "");
+const memoryOk = (p) => p.date && p.date_source !== "file" && !isScreenshot(p);
+let memCache = { photos: null, day: "", list: [] };
 function memories() {
   const now = new Date();
   const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  if (memCache.photos === S.photos && memCache.day === iso(now)) return memCache.list;
   const byYear = new Map();
   for (const p of S.photos) {
+    if (!memoryOk(p)) continue;
     const d = ymd(p.date);
     const y = Number(d.slice(0, 4));
     if (!y || y >= now.getFullYear()) continue;
@@ -484,37 +496,140 @@ function memories() {
     if (!byYear.has(y)) byYear.set(y, { day: iso(same), from, to, list: [] });
     byYear.get(y).list.push(p);
   }
-  return [...byYear.entries()].sort((a, b) => b[0] - a[0]).map(([y, m]) => {
+  const list = [...byYear.entries()].sort((a, b) => b[0] - a[0]).map(([y, m]) => {
     const years = now.getFullYear() - y;
     const exact = m.list.filter((p) => ymd(p.date) === m.day);
-    const list = exact.length ? exact : m.list;
+    const l = exact.length ? exact : m.list;
     const ago = `hace ${years} año${years > 1 ? "s" : ""}`;
+    const cover = l.find((p) => p.thumb && p.kind !== "video") || l.find((p) => p.thumb) || l[0];
+    const sub = fmtDay.format(parseDate(`${m.day}T12:00:00`));
     return exact.length
-      ? { day: m.day, count: list.length, cover: list.find((p) => p.thumb) || list[0], title: cap(ago) }
-      : { from: m.from, to: m.to, count: list.length, cover: list.find((p) => p.thumb) || list[0], title: `Esta semana ${ago}` };
+      ? { day: m.day, count: l.length, cover, title: cap(ago), sub }
+      : { from: m.from, to: m.to, count: l.length, cover, title: `Esta semana ${ago}`, sub: String(y) };
   });
+  memCache = { photos: S.photos, day: iso(now), list };
+  return list;
 }
 
 // ---------- presentación ----------
-let slideTimer = null;
-function startSlideshow(from = 0) {
+// Pasa las fotos solas, a pantalla completa y sin que se apague la pantalla.
+// Los vídeos se ven enteros antes de pasar a la siguiente. Tocar la pantalla
+// (o mover el ratón) enseña los botones: pausa, velocidad y salir.
+const SPEEDS = [3, 5, 8, 12];
+const SS = { on: false, paused: false, timer: null, hideT: null, wake: null, dir: 1,
+  secs: SPEEDS.includes(Number(localStorage.getItem("pres-segundos"))) ? Number(localStorage.getItem("pres-segundos")) : 5 };
+let slideTimer = null; // compatibilidad: «hay presentación» (lo miran el zoom y los clics)
+
+function ssBar() {
+  let bar = $("ss-bar");
+  if (bar) return bar;
+  bar = el("div", { id: "ss-bar", class: "ss-bar" },
+    el("button", { class: "ss-btn", id: "ss-pause", onclick: (e) => { e.stopPropagation(); ssTogglePause(); } }),
+    el("button", { class: "ss-btn", id: "ss-speed", title: "Cuánto tiempo se ve cada foto", onclick: (e) => { e.stopPropagation(); ssSpeed(); } }),
+    el("button", { class: "ss-btn", id: "ss-exit", onclick: (e) => { e.stopPropagation(); closeViewer(); } }, icon("M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"), "Salir"));
+  $("viewer").append(bar);
+  return bar;
+}
+function ssRenderBar() {
+  ssBar();
+  $("ss-pause").replaceChildren(icon(SS.paused ? ICON.play : "M6 19h4V5H6v14zm8-14v14h4V5h-4z"), SS.paused ? "Seguir" : "Pausa");
+  $("ss-speed").replaceChildren(icon("M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm.5-13H11v6l5.2 3.2.8-1.3-4.5-2.7V7z"), `${SS.secs} s`);
+}
+function ssShowControls() {
+  if (!SS.on) return;
+  $("viewer").classList.add("ss-controls");
+  clearTimeout(SS.hideT);
+  SS.hideT = setTimeout(() => { if (!SS.paused) $("viewer").classList.remove("ss-controls"); }, 3000);
+}
+function ssTogglePause() {
+  SS.paused = !SS.paused;
+  const v = $("v-media").querySelector("video");
+  if (v) { try { SS.paused ? v.pause() : v.play(); } catch {} }
+  ssRenderBar();
+  ssShowControls();
+  ssSchedule();
+}
+function ssSpeed() {
+  SS.secs = SPEEDS[(SPEEDS.indexOf(SS.secs) + 1) % SPEEDS.length];
+  try { localStorage.setItem("pres-segundos", String(SS.secs)); } catch {}
+  ssRenderBar();
+  ssShowControls();
+  ssSchedule();
+}
+/// Programa el paso a la siguiente foto (o espera a que acabe el vídeo).
+function ssSchedule() {
+  clearTimeout(SS.timer);
+  if (!SS.on || SS.paused) return;
+  const p = S.shown[S.viewerIndex];
+  const v = $("v-media").querySelector("video");
+  if (p?.kind === "video" && v) {
+    v.loop = false;
+    // Si el teléfono no deja reproducir con sonido sin tocar la pantalla, sin sonido.
+    try { v.play()?.catch(() => { v.muted = true; v.play()?.catch(() => {}); }); } catch {}
+    v.onended = () => ssAdvance();
+    v.onerror = () => ssAdvance();
+    // Si el vídeo no se puede reproducir, no quedarse parado.
+    SS.timer = setTimeout(() => { if (v.paused && !SS.paused && (v.currentTime || 0) === 0) ssAdvance(); }, 4000);
+    return;
+  }
+  SS.timer = setTimeout(ssAdvance, SS.secs * 1000);
+}
+/// Carga la foto siguiente antes de enseñarla, para que no se vea en negro.
+async function ssPreload(j) {
+  const p = S.shown[j];
+  if (!p || p.kind === "video") return;
+  const path = await invoke("original_path", { photoId: p.id }).catch(() => null);
+  if (!path) return;
+  const im = new Image();
+  im.src = fileSrc(path);
+  await Promise.race([im.decode().catch(() => {}), new Promise((r) => setTimeout(r, 4000))]);
+}
+async function ssAdvance() {
+  if (!SS.on || SS.paused || $("viewer").hidden) return;
+  clearTimeout(SS.timer);
+  const n = S.shown.length;
+  let j = S.viewerIndex + SS.dir;
+  if (j < 0 || j >= n) j = SS.dir > 0 ? 0 : n - 1; // al terminar, vuelve a empezar
+  await ssPreload(j);
+  if (!SS.on || SS.paused || $("viewer").hidden) return;
+  S.viewerIndex = j;
+  await showCurrent();
+}
+async function ssWakeLock(on) {
+  try {
+    if (on && navigator.wakeLock && !SS.wake) {
+      SS.wake = await navigator.wakeLock.request("screen");
+      SS.wake.addEventListener?.("release", () => { SS.wake = null; });
+    } else if (!on && SS.wake) { await SS.wake.release(); SS.wake = null; }
+  } catch { SS.wake = null; }
+}
+function ssDevice(on) {
+  try { Android?.presentation?.(on); } catch {}
+  if (!isMobile()) invoke("set_fullscreen", { on }).catch(() => {});
+  ssWakeLock(on);
+}
+/// `dir` = 1 en el orden de la pantalla; -1 al revés (de la más antigua a la más nueva).
+async function startSlideshow(from = 0, dir = 1) {
   if (!S.shown.length) return;
-  openViewer(from);
+  SS.on = true; SS.paused = false; SS.dir = dir;
+  slideTimer = true;
   $("viewer").classList.add("slideshow");
   $("viewer").classList.remove("with-info");
-  clearInterval(slideTimer);
-  slideTimer = setInterval(() => {
-    if ($("viewer").hidden) return stopSlideshow();
-    if (S.viewerIndex >= S.shown.length - 1) { S.viewerIndex = -1; }
-    step(1);
-  }, 4000);
-  toast("Presentación: toca la foto o pulsa Esc para salir.", 2500);
+  ssRenderBar();
+  ssDevice(true);
+  await openViewer(from);
+  ssShowControls();
 }
 function stopSlideshow() {
-  clearInterval(slideTimer);
+  if (!SS.on) return;
+  SS.on = false; SS.paused = false;
   slideTimer = null;
-  $("viewer").classList.remove("slideshow");
+  clearTimeout(SS.timer); clearTimeout(SS.hideT);
+  $("viewer").classList.remove("slideshow", "ss-controls");
+  ssDevice(false);
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && SS.on) ssWakeLock(true); });
+$("viewer").addEventListener("mousemove", () => { if (SS.on && !isMobile()) ssShowControls(); });
 
 function sortBar(onlySelectAll = false) {
   const b = (id, label) => el("button", {
@@ -523,7 +638,7 @@ function sortBar(onlySelectAll = false) {
   }, label);
   return el("div", { class: "sortbar" }, ...(onlySelectAll ? [] : [el("span", { class: "muted" }, "Ordenar por"), b("fecha", "Fecha"), b("lugar", "Lugar")]),
     el("span", { class: "grow" }),
-    onlySelectAll ? null : el("button", { class: "btn small", title: "Ver las fotos una tras otra", onclick: () => startSlideshow(0) },
+    el("button", { class: "btn small", title: "Ver las fotos una tras otra, a pantalla completa", onclick: () => startSlideshow(0) },
       icon(ICON.play), "Presentación"),
     el("button", { class: "btn small", onclick: () => {
       const all = S.shown.map((p) => p.id);
@@ -1304,7 +1419,7 @@ const zoom = (() => {
   const dist = () => { const [a, b] = [...ptrs.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
   const mid = () => { const [a, b] = [...ptrs.values()]; return [(a.x + b.x) / 2, (a.y + b.y) / 2]; };
   const media = $("v-media");
-  media.addEventListener("wheel", (e) => { if (!w || slideTimer) return; e.preventDefault(); zoomAt(s * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX, e.clientY); }, { passive: false });
+  media.addEventListener("wheel", (e) => { if (!w || SS.on) return; e.preventDefault(); zoomAt(s * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX, e.clientY); }, { passive: false });
   media.addEventListener("dblclick", (e) => { if (!w || isMobile()) return; zoomAt(s > 1 ? 1 : 2.5, e.clientX, e.clientY); });
   media.addEventListener("pointerdown", (e) => {
     if (!w || e.target.closest("video")) return;
@@ -1391,6 +1506,11 @@ async function showCurrent() {
   if (nx && nx.thumb) new Image().src = fileSrc(nx.thumb);
 
   renderInfo(p);
+  if (SS.on) {
+    const n = S.shown.length;
+    $("v-title").textContent = `${SS.dir > 0 ? S.viewerIndex + 1 : n - S.viewerIndex} de ${n}`;
+    ssSchedule();
+  }
 }
 
 async function renderInfo(p) {
@@ -1518,23 +1638,68 @@ function grabFrame(src) {
 }
 
 // ---------- copia de seguridad (copia, nunca mueve) ----------
+// Copia cada foto una sola vez a «AppFotos Copia» (por año y mes). Puede ser
+// automática: cada vez que se conecta ese pendrive o disco (aunque Windows le
+// dé otra letra), la app copia sola lo nuevo. Nunca borra ni mueve nada.
+const sinceText = (isoStr) => {
+  if (!isoStr) return "aún no se ha hecho";
+  const d = parseDate(isoStr);
+  const days = Math.floor((Date.now() - d.getTime()) / 86400000);
+  if (days <= 0) return `hoy a las ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (days === 1) return "ayer";
+  return `hace ${days} días`;
+};
+async function loadAutoTargets() {
+  S.autoTargets = await invoke("backup_auto_list").catch(() => []);
+  return S.autoTargets;
+}
 async function backupFlow() {
   await loadOverview();
-  const items = S.volumes.filter((v) => v.connected && (v.removable || isMobile())).map((v) => ({
-    icon: isMobile() ? (v.removable ? ICON.sd : ICON.phone) : ICON.usb, label: v.label, sub: v.mount_root, value: v.mount_root,
-  }));
-  if (!isMobile()) items.push({ icon: ICON.folder, label: "Otra carpeta…", sub: "Elegir en el ordenador", value: "__pick" });
-  let dest = await choose("¿Dónde guardo la copia?",
-    items, "Se copia cada foto una sola vez en la carpeta «AppFotos Copia», ordenada por año y mes. Las próximas veces solo se copia lo nuevo. Tus fotos originales no se mueven.");
+  const targets = await loadAutoTargets();
+  const isAuto = (path) => targets.some((t) => t.dest && t.dest === path);
+  const items = [];
+  // Primero, los destinos automáticos conectados (aunque no estén en el catálogo).
+  for (const t of targets.filter((t) => t.dest)) {
+    items.push({ icon: isMobile() ? ICON.sd : ICON.usb, label: t.label, sub: `Copia automática · última: ${sinceText(t.last)}`, value: t.dest });
+  }
+  for (const v of S.volumes.filter((v) => v.connected && (v.removable || isMobile()))) {
+    if (items.some((i) => i.value === v.mount_root)) continue;
+    items.push({ icon: isMobile() ? (v.removable ? ICON.sd : ICON.phone) : ICON.usb, label: v.label, sub: v.mount_root, value: v.mount_root });
+  }
+  if (!isMobile()) {
+    for (const d of S.newRemovable || []) {
+      if (items.some((i) => i.value === d.mount_root)) continue;
+      items.push({ icon: ICON.usb, label: d.label, sub: d.mount_root, value: d.mount_root });
+    }
+    items.push({ icon: ICON.folder, label: "Otra carpeta…", sub: "Elegir en el ordenador", value: "__pick" });
+  }
+  const off = targets.filter((t) => !t.dest);
+  const hint = "Se copia cada foto una sola vez en la carpeta «AppFotos Copia», ordenada por año y mes. Las próximas veces solo se copia lo nuevo. Tus fotos originales no se mueven ni se borran."
+    + (off.length ? ` Copia automática también en: ${off.map((t) => `«${t.label}» (no conectado; última: ${sinceText(t.last)})`).join(", ")}.` : "");
+  if (!items.length) return confirmDialog("Copia de seguridad", [[isMobile() ? "Mete una tarjeta SD para poder hacer la copia." : "Conecta un pendrive o disco externo."], [hint, "hint"]], "Entendido", null, false);
+  let dest = await choose("¿Dónde guardo la copia?", items, hint);
   if (!dest) return;
   if (dest === "__pick") {
     dest = await invoke("plugin:dialog|open", { options: { directory: true, multiple: false, title: "Elige dónde guardar la copia" } }).catch(() => null);
     if (!dest) return;
   }
+  toast("Mirando qué falta por copiar…", 2500);
   const plan = await invoke("backup_plan", { dest }).catch((e) => { toast(String(e)); return null; });
   if (!plan) return;
+  const autoBox = el("input", { type: "checkbox", id: "auto-backup" });
+  autoBox.checked = isAuto(dest) || !targets.length;
+  const autoRow = el("label", { class: "check-row" }, autoBox,
+    el("span", {}, isMobile()
+      ? "Copiar sola lo nuevo cada vez que abra la app con esta tarjeta puesta"
+      : "Copiar sola lo nuevo cada vez que conecte esta unidad"));
+  const saveAuto = () => invoke("backup_auto_set", { dest, on: autoBox.checked }).then(loadAutoTargets).catch((e) => toast(String(e), 6000));
   if (!plan.to_copy) {
-    return toast(plan.already ? `La copia está al día (${plan.already} fotos ya copiadas).` : "No hay fotos que copiar.", 6000);
+    const ok = await confirmDialog("La copia está al día", [
+      [plan.already ? `Las ${plan.already} fotos ya están copiadas en:` : "No hay fotos que copiar en:"], [plan.dest, "hint"],
+      plan.offline ? [`${plan.offline} están en una unidad desconectada; se copiarán cuando la conectes.`] : null,
+    ], "Aceptar", autoRow, false);
+    if (ok) await saveAuto();
+    return;
   }
   const paras = [
     [`Se copiarán ${plan.to_copy} foto${plan.to_copy > 1 ? "s" : ""} y vídeo${plan.to_copy > 1 ? "s" : ""} nuevos (${fmtSize(plan.bytes)}) a:`],
@@ -1542,32 +1707,71 @@ async function backupFlow() {
     plan.already ? [`${plan.already} ya estaban copiadas y no se repiten.`] : null,
     plan.offline ? [`${plan.offline} están en una unidad desconectada; se copiarán la próxima vez.`] : null,
     plan.dest_free != null ? [`Espacio libre: ${fmtSize(plan.dest_free)}.`, plan.fits ? "hint" : "warn-text"] : null,
-    plan.fits ? null : ["No hay espacio suficiente en el destino.", "warn-text"],
+    plan.fits ? null : ["No hay espacio suficiente en el destino. Libera espacio o usa otro disco más grande.", "warn-text"],
   ];
   if (!plan.fits) return confirmDialog("No cabe", paras, "Entendido", null, false);
-  if (!(await confirmDialog("¿Hacer la copia de seguridad?", paras, "Copiar", null, false))) return;
-  await safe(async () => {
-    await invoke("backup_start", { dest });
-    $("scanbar").hidden = false;
-    $("scan-title").textContent = "Copiando…";
-    $("scan-detail").textContent = "No desconectes la unidad.";
-    $("scan-fill").style.width = "0";
-    $("btn-cancel").disabled = false;
-    $("btn-add").disabled = true;
-  });
+  if (!(await confirmDialog("¿Hacer la copia de seguridad?", paras, "Copiar", autoRow, false))) return;
+  await saveAuto();
+  await startBackup(dest, false, "Copiando…");
+}
+async function startBackup(dest, auto, title) {
+  await invoke("backup_start", { dest, auto });
+  S.backupRunning = true;
+  $("scanbar").hidden = false;
+  $("scan-title").textContent = title;
+  $("scan-detail").textContent = "No desconectes la unidad hasta que termine.";
+  $("scan-fill").style.width = "0";
+  $("btn-cancel").disabled = false;
+  $("btn-add").disabled = true;
+}
+/// Copia automática: si hay un destino automático conectado con fotos nuevas
+/// por copiar, empieza sola. Se mira al abrir la app, al conectar una unidad y
+/// después de añadir fotos.
+let autoBusy = false;
+const autoWarned = new Set();
+async function autoBackupCheck() {
+  if (autoBusy || S.backupRunning || !$("scanbar").hidden) return;
+  autoBusy = true;
+  try {
+    const due = await invoke("backup_auto_due").catch(() => []);
+    for (const d of due) {
+      if (!d.plan.to_copy) continue;
+      if (!d.plan.fits) {
+        if (!autoWarned.has(d.key)) {
+          autoWarned.add(d.key);
+          toast(`No hay espacio en «${d.label}» para copiar ${d.plan.to_copy} fotos nuevas (${fmtSize(d.plan.bytes)}). Libera espacio en esa unidad.`, 10000);
+        }
+        continue;
+      }
+      if (!$("scanbar").hidden) return; // otra tarea acaba de empezar
+      S.autoBackupLabel = d.label;
+      await startBackup(d.dest, true, `Copia automática a «${d.label}»…`).catch(() => {});
+      toast(`Copiando ${d.plan.to_copy} fotos nuevas a «${d.label}». No lo desconectes hasta que termine.`, 6000);
+      return;
+    }
+  } finally { autoBusy = false; }
 }
 listen("backup-progress", (e) => {
   const p = e.payload;
-  $("scan-title").textContent = p.total ? `Copiando ${Math.min(p.done + 1, p.total)} de ${p.total}` : "Copiando…";
+  if (S.backupRunning) $("scanbar").hidden = false;
+  const auto = S.autoBackupLabel ? ` a «${S.autoBackupLabel}»` : "";
+  $("scan-title").textContent = p.total ? `Copiando${auto} ${Math.min(p.done + 1, p.total)} de ${p.total}` : "Copiando…";
   $("scan-detail").textContent = p.current || "";
   $("scan-fill").style.width = p.total ? `${(100 * p.done) / p.total}%` : "0";
 });
 listen("backup-done", async (e) => {
-  const { report, error } = e.payload;
+  const { report, error, auto } = e.payload;
+  const label = S.autoBackupLabel;
+  S.backupRunning = false;
+  S.autoBackupLabel = null;
   setScanning(false);
-  if (error) return toast(`No se pudo terminar la copia: ${error}`, 8000);
-  const extra = report.failed.length ? ` ${report.failed.length} no se pudieron copiar.` : "";
-  toast(`${report.cancelled ? "Copia cancelada" : "Copia terminada"}: ${report.copied} copiadas.${extra}`, 8000);
+  loadAutoTargets();
+  if (error) return toast(`No se pudo terminar la copia: ${error}`, 10000);
+  const failed = report.failed.length;
+  const extra = failed ? ` ${failed} no se pudieron copiar (${report.failed[0][1]}).` : "";
+  if (report.cancelled) return toast(`Copia cancelada: ${report.copied} copiadas. El resto se copiará la próxima vez.`, 8000);
+  const where = auto && label ? ` a «${label}»` : "";
+  toast(`Copia terminada${where}: ${report.copied} fotos nuevas copiadas.${extra}${isMobile() ? "" : " Ya puedes desconectar la unidad."}`, 10000);
 });
 
 // ---------- pasar fotos del teléfono al ordenador (red de casa) ----------
@@ -2002,7 +2206,9 @@ function renderTools(v) {
       "Revisar y liberar espacio", sp ? `Repetidas, parecidas, borrosas, capturas y vídeos grandes · ${fmtSize(sp.duplicates_bytes + sp.blurry_bytes + sp.screenshots_bytes)}` : "Repetidas, parecidas, borrosas, capturas y vídeos grandes",
       () => go({ kind: "revisar" })),
     card("M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z",
-      "Copia de seguridad", isMobile() ? "Copia tus fotos a la tarjeta SD; solo lo nuevo" : "Copia tus fotos a un pendrive o disco; solo lo nuevo", () => safe(backupFlow)),
+      "Copia de seguridad", S.autoTargets?.length
+        ? `Automática a ${S.autoTargets.map((t) => `«${t.label}»`).join(", ")} · última: ${sinceText(S.autoTargets.map((t) => t.last).filter(Boolean).sort().pop())}`
+        : isMobile() ? "Copia tus fotos a la tarjeta SD; solo lo nuevo" : "Copia tus fotos a un pendrive o disco; solo lo nuevo", () => safe(backupFlow)),
     isMobile()
       ? card("M20 18c1.1 0 2-.9 2-2V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z", "Enviar al ordenador", "Pasa las fotos al PC por el WiFi de casa", () => safe(() => sendFlow([])))
       : card("M17 1H7a2 2 0 0 0-2 2v18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3a2 2 0 0 0-2-2zm0 18H7V5h10v14zm-5-3 4-4h-3V7h-2v5H8z", "Recibir del teléfono", "Guarda aquí las fotos del móvil por el WiFi de casa", () => safe(receiveFlow)),
@@ -2153,6 +2359,19 @@ listen("zip-done", async (e) => {
 });
 
 // ---------- carpeta privada (con PIN) ----------
+// Al salir de la app (minimizar, cambiar de app o apagar la pantalla) la
+// carpeta privada se cierra: al volver hay que escribir el PIN otra vez.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return;
+  invoke("private_lock").catch(() => {});
+  if (S.priv) S.priv.open = false;
+  if (S.view.kind === "privada") {
+    closeViewer();
+    clearSelection();
+    S.photos = []; S.shown = [];
+    renderView();
+  }
+});
 function pinInput() {
   const i = el("input", { class: "input pin", type: "password", inputmode: "numeric", autocomplete: "off", maxlength: "12" });
   setTimeout(() => i.focus(), 0);
@@ -2453,9 +2672,10 @@ listen("move-done", async (e) => {
 });
 
 function setScanning(on) {
+  const wasHidden = $("scanbar").hidden;
   $("scanbar").hidden = !on;
   $("btn-add").disabled = on;
-  if (on) {
+  if (on && wasHidden && !S.backupRunning) {
     $("scan-title").textContent = "Buscando fotos…";
     $("scan-detail").textContent = "Solo se leen los archivos; no se cambia nada.";
     $("scan-fill").style.width = "0";
@@ -2489,6 +2709,7 @@ listen("scan-done", async (e) => {
   const cancelled = reports.some((r) => r.cancelled);
   toast(`${cancelled ? "Escaneo cancelado" : "Listo"}: ${parts.length ? parts.join(", ") : "sin cambios"}.`, 7000);
   renderBanners([]);
+  if (!cancelled && sum("added")) setTimeout(autoBackupCheck, 1500);
 });
 
 // ---------- unidades que se conectan ----------
@@ -2527,7 +2748,15 @@ async function checkDrives() {
       ],
     });
   }
+  // Unidades presentes ahora: si aparece una nueva, mirar si toca copia automática.
+  S.newRemovable = r.new_removable;
+  const keys = new Set([...S.volumes.filter((v) => v.connected).map((v) => v.key), ...r.new_removable.map((v) => v.key)]);
+  const appeared = [...keys].some((k) => !(S.presentKeys || new Set()).has(k));
+  S.presentKeys = keys;
+  const backupKeys = new Set((S.autoTargets || []).map((t) => t.key));
+  if (appeared && backupKeys.size) setTimeout(autoBackupCheck, 1000);
   for (const v of r.new_removable) {
+    if (backupKeys.has(v.key)) continue; // es el disco de las copias: no ofrecer «añadir sus fotos»
     const key = `new-${v.key}`;
     if (list.some((b) => b.key === key)) continue;
     list.push({
@@ -2558,7 +2787,7 @@ document.querySelectorAll(".nav[data-view]").forEach((b) =>
   b.addEventListener("click", () => go({ kind: b.dataset.view })));
 
 $("v-close").addEventListener("click", closeViewer);
-$("v-media").addEventListener("click", () => { if (slideTimer) closeViewer(); });
+$("v-media").addEventListener("click", () => { if (SS.on) ssShowControls(); });
 $("sel-clear").addEventListener("click", clearSelection);
 $("sel-rotate").addEventListener("click", () => safe(() => rotate([...S.selected])));
 $("sel-fav").addEventListener("click", () => safe(selectionFavorite));
@@ -2641,8 +2870,11 @@ document.addEventListener("keydown", (e) => {
   }
   await safe(loadOverview);
   await safe(loadPhotos);
+  await loadAutoTargets();
   await checkDrives();
   setInterval(checkDrives, 4000);
+  // Al volver a la app (móvil) también se mira si toca copia automática.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && isMobile()) setTimeout(autoBackupCheck, 2000); });
   await checkLowSpace();
   invoke("content_start").catch(() => {});
   invoke("faces_start").catch(() => {});

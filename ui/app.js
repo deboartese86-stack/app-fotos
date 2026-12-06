@@ -145,7 +145,7 @@ async function loadPhotos() {
     if (S.reviewTab === "parecidas") {
       const all = await invoke("timeline", { volumeId: null });
       const byId = new Map(all.map((p) => [p.id, p]));
-      S.similarGroups = S.similar.map((g) => g.map((id) => byId.get(id)).filter(Boolean)).filter((g) => g.length > 1);
+      S.similarGroups = S.similar.map((g) => Object.assign(g.ids.map((id) => byId.get(id)).filter(Boolean), { kind: g.kind })).filter((g) => g.length > 1);
       S.shown = S.similarGroups.flat();
       return renderView();
     }
@@ -169,6 +169,10 @@ async function loadPhotos() {
     if (!S.tgLoading) {
       S.tgLoading = true;
       tgStatus().finally(() => { S.tgLoading = false; if (S.view.kind === "herramientas") renderView(); });
+    }
+    if (!S.megaLoading) {
+      S.megaLoading = true;
+      megaStatus().finally(() => { S.megaLoading = false; if (S.view.kind === "herramientas") renderView(); });
     }
     return renderView();
   }
@@ -1133,22 +1137,28 @@ function renderReview(v) {
   }
   if (S.reviewTab === "parecidas") {
     const G = S.similarGroups || [];
-    v.append(el("p", { class: "hint" }, "Ráfagas de fotos casi iguales hechas en pocos segundos. La primera de cada grupo es la más nítida. Nada se borra solo: tú eliges."));
+    v.append(el("p", { class: "hint" }, "Fotos casi iguales: la misma foto guardada varias veces (por ejemplo, la original y la que reduce WhatsApp o Google Fotos, una editada o en otro formato) y ráfagas hechas en pocos segundos. La app propone conservar la primera de cada grupo. Nada se borra solo: tú eliges."));
     if (!G.length) return v.append(el("p", { class: "muted", style: "margin-top:24px" }, "No hay fotos parecidas. Si acabas de añadir fotos, la app aún puede estar mirándolas."));
     v.classList.add("selecting");
     let i = 0;
     for (const g of G) {
+      const isVersion = g.kind === "version";
       const rest = g.slice(1).map((p) => p.id);
+      const res = (p) => (p.width && p.height ? `${p.width} × ${p.height}` : "");
       const grid = el("div", { class: "grid" }, g.map((p, k) => {
         const t = tile(p, i++);
+        if (isVersion) {
+          const info = [res(p), p.size ? fmtSize(p.size) : ""].filter(Boolean).join(" · ");
+          return el("div", { class: "blur-item" }, t, el("span", { class: "muted small" }, k === 0 ? `Mejor calidad${info ? ` · ${info}` : ""}` : info));
+        }
         return k === 0 ? el("div", { class: "blur-item" }, t, el("span", { class: "muted small" }, "La más nítida")) : t;
       }));
       v.append(el("div", { class: "similar-group" },
         el("div", { class: "sortbar" },
-          el("strong", {}, `${g.length} fotos parecidas`), el("span", { class: "muted" }, g[0].date ? cap(fmtDay.format(parseDate(g[0].date))) : ""),
+          el("strong", {}, isVersion ? `La misma foto, ${g.length} versiones` : `${g.length} fotos parecidas`), el("span", { class: "muted" }, g[0].date ? cap(fmtDay.format(parseDate(g[0].date))) : ""),
           el("span", { class: "grow" }),
-          el("button", { class: "btn small", onclick: () => { rest.forEach((id) => S.selected.add(id)); updateSelection(); toast("Seleccionadas. Revisa y pulsa «Eliminar» arriba si quieres quitarlas."); } }, "Seleccionar todas menos la primera"),
-          el("button", { class: "btn small ghost", onclick: () => safe(async () => { await invoke("similar_ok", { photoIds: g.map((p) => p.id) }); await loadPhotos(); toast("Quitadas de la lista. Las fotos no se han tocado."); }) }, "Están bien")),
+          el("button", { class: "btn small", onclick: () => { rest.forEach((id) => S.selected.add(id)); updateSelection(); toast("Seleccionadas. Revisa y pulsa «Eliminar» arriba si quieres quitarlas."); } }, isVersion ? "Seleccionar las de peor calidad" : "Seleccionar todas menos la primera"),
+          el("button", { class: "btn small ghost", onclick: () => safe(async () => { await invoke("similar_ok", { photoIds: g.map((p) => p.id) }); await loadPhotos(); toast("Quitadas de la lista. Las fotos no se han tocado."); }) }, isVersion ? "No son la misma" : "Están bien")),
         grid));
     }
     return;
@@ -1552,7 +1562,9 @@ async function showCurrent() {
   } else if (path) {
     // HEIC, RAW…: primero la miniatura y, en cuanto está lista, la copia grande.
     const special = NEEDS_PREVIEW.test(p.name || "");
-    const img = el("img", { src: special && p.thumb ? fileSrc(p.thumb) : special ? "" : fileSrc(path), alt: p.name, class: p.rotation ? `rot${p.rotation}` : false });
+    // Se enseña al instante la miniatura y, cuando el original está cargado, se cambia.
+    const quick = !special && p.thumb;
+    const img = el("img", { src: special && p.thumb ? fileSrc(p.thumb) : special ? "" : quick ? fileSrc(p.thumb) : fileSrc(path), alt: p.name, class: [p.rotation ? `rot${p.rotation}` : "", quick ? "ph" : ""].join(" ").trim() || false });
     let tried = false;
     const usePreview = async () => {
       if (tried) return;
@@ -1564,7 +1576,12 @@ async function showCurrent() {
       else if (p.thumb) img.src = fileSrc(p.thumb);
     };
     // Si el WebView no sabe mostrar el archivo (p. ej. una HEIC con nombre .jpg).
-    img.onerror = () => usePreview();
+    if (quick) {
+      const big = new Image();
+      big.onload = () => { if (S.shown[S.viewerIndex] === p) { img.src = big.src; img.classList.remove("ph"); } };
+      big.onerror = () => { img.classList.remove("ph"); usePreview(); };
+      big.src = fileSrc(path);
+    } else img.onerror = () => usePreview();
     if (special) usePreview();
     const wrap = el("div", { class: "zoomwrap" }, img);
     media.append(wrap);
@@ -1578,6 +1595,10 @@ async function showCurrent() {
   // Precargar la siguiente
   const nx = S.shown[S.viewerIndex + 1];
   if (nx && nx.thumb) new Image().src = fileSrc(nx.thumb);
+  // …y su original, para que al pasar ya esté listo.
+  if (nx && nx.kind !== "video" && !NEEDS_PREVIEW.test(nx.name || "")) {
+    invoke("original_path", { photoId: nx.id }).then((pp) => { if (pp) new Image().src = fileSrc(pp); }).catch(() => {});
+  }
 
   renderInfo(p);
   if (SS.on) {
@@ -2035,8 +2056,14 @@ function tgBar(title, detail, pct) {
 listen("tg-progress", (e) => {
   const [p, kind] = e.payload;
   const verb = kind === "restore" ? "Recuperando" : "Guardando en Telegram";
-  const pct = p.bytes_total ? (100 * p.bytes_done) / p.bytes_total : p.total ? (100 * p.done) / p.total : 0;
-  tgBar(p.total ? `${verb} ${Math.min(p.done + 1, p.total)} de ${p.total}` : `${verb}…`,
+  // La subida cuenta también lo ya guardado otras veces: no vuelve a cero.
+  const pct = kind === "upload"
+    ? (p.total ? (100 * p.done) / p.total : 0)
+    : p.bytes_total ? (100 * p.bytes_done) / p.bytes_total : p.total ? (100 * p.done) / p.total : 0;
+  const n = (x) => x.toLocaleString(LOCALE);
+  tgBar(!p.total ? `${verb}…`
+    : kind === "upload" ? `Guardadas en Telegram: ${n(p.done)} de ${n(p.total)}`
+    : `${verb} ${n(Math.min(p.done + 1, p.total))} de ${n(p.total)}`,
     p.current ? `${p.current} · cifrado` : "", pct);
 });
 listen("tg-done", async (e) => {
@@ -2071,6 +2098,232 @@ async function telegramAuto(delay = 15000) {
   setTimeout(async () => {
     const st = await tgStatus();
     if (st && st.configured && st.auto && !st.running && st.pending) telegramUpload(true);
+  }, delay);
+}
+
+// ---------- copia cifrada en MEGA (20 GB gratis; se cifra en la app antes de subir) ----------
+const ICON_MEGA = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm5.2 13.6h-1.9v-5.2l-2.6 2.9h-1.4l-2.6-2.9v5.2H6.8V8.4h1.7l3.5 3.8 3.5-3.8h1.7v7.2z";
+function megaLinkButton(label, url) {
+  return el("button", { class: "btn tg-link", onclick: (e) => { e.preventDefault(); invoke("plugin:opener|open_url", { url }).catch(() => toast(`Abre ${url} en el navegador`, 8000)); } }, icon(ICON_MEGA), label);
+}
+async function megaStatus() {
+  S.mega = await invoke("mega_status").catch(() => null);
+  return S.mega;
+}
+function megaFree(st) {
+  return st && st.total ? Math.max(0, st.total - st.used) : 0;
+}
+function megaSpaceText(st) {
+  if (!st || !st.total) return "";
+  return `Espacio en MEGA: ${fmtSize(st.used)} usados de ${fmtSize(st.total)} · quedan ${fmtSize(megaFree(st))}.`;
+}
+/// Desplegable con los pasos para crear la cuenta y lo que conviene saber.
+function megaGuide() {
+  return el("div", { class: "mega-guide" },
+    el("details", {},
+      el("summary", {}, "¿No tienes cuenta de MEGA? Toca aquí para ver cómo crearla (gratis)"),
+      el("ol", { class: "tg-steps" },
+        el("li", {}, "Pulsa el botón ", el("strong", {}, "«Abrir mega.nz»"), " de abajo (se abre en el navegador)."),
+        el("li", {}, "Pulsa ", el("strong", {}, "«Crear cuenta»"), " (en inglés, «Sign up»). Es gratis y no pide tarjeta."),
+        el("li", {}, "Escribe tu nombre, tu correo y una contraseña para MEGA. Acepta las condiciones y pulsa crear."),
+        el("li", {}, "Abre el correo que te envía MEGA y pulsa el enlace para ", el("strong", {}, "confirmar la cuenta"), "."),
+        el("li", {}, "Si te pregunta qué plan quieres, elige ", el("strong", {}, "«Gratis»"), " («Free»)."),
+        el("li", {}, "Vuelve aquí y escribe el correo y la contraseña de MEGA.")),
+      megaLinkButton("Abrir mega.nz", "https://mega.nz/register")),
+    el("details", {},
+      el("summary", {}, "Bueno saber (toca para leer)"),
+      el("ul", { class: "tg-steps" },
+        el("li", {}, "La cuenta gratis trae unos 20 GB. La app te muestra el espacio real y te avisa antes de llenarla; nunca borra nada para hacer sitio."),
+        el("li", {}, "Las fotos se cifran en tu dispositivo con la contraseña de la copia. En MEGA solo se ven archivos con nombres sin sentido."),
+        el("li", {}, "La app no guarda tu contraseña de MEGA: guarda una sesión, como cuando dejas abierta la web."),
+        el("li", {}, "MEGA puede cerrar cuentas gratis que no se usan en más de 3 meses. Si la copia automática está activada la app entra sola; aun así, entra en mega.nz de vez en cuando."),
+        el("li", {}, "Recuperar muchas fotos de golpe puede pararse por el límite diario de descargas gratis de MEGA. Espera unas horas y pulsa otra vez «Recuperar»: sigue donde se quedó."),
+        el("li", {}, "Puedes tener a la vez la copia en Telegram y la de MEGA: son independientes."))));
+}
+async function megaFlow() {
+  const st = await megaStatus();
+  if (!st) return toast("No se pudo leer la configuración de MEGA.");
+  if (!st.configured) return megaSetup();
+  const saved = `${st.in_cloud} foto${st.in_cloud === 1 ? "" : "s"} y vídeos (${fmtSize(st.cloud_bytes)})`;
+  const items = [
+    st.running
+      ? { icon: ICON_CLOUD, label: "La copia está en marcha", sub: "Puedes seguir usando la app", value: "nada" }
+      : { icon: ICON_CLOUD, label: "Hacer la copia ahora", sub: st.pending ? `${st.pending} nuevas por subir · ${fmtSize(st.pending_bytes)}` : "Todo está guardado", value: "subir" },
+    { icon: ICON.restore, label: "Recuperar fotos de la copia", sub: "Descarga las que no estén en este dispositivo", value: "recuperar" },
+    { icon: ICON_MEGA, label: st.auto ? "Copia automática: activada" : "Copia automática: desactivada", sub: st.auto ? "Sube lo nuevo al abrir la app. Toca para desactivar" : "Toca para subir lo nuevo al abrir la app", value: "auto" },
+    { icon: ICON_MEGA, label: "Abrir MEGA en el navegador", sub: st.email, value: "abrir" },
+    { icon: ICON.lock, label: "Desconectar este dispositivo", sub: "La copia de MEGA no se borra", value: "olvidar" },
+  ];
+  const full = st.total && st.pending_bytes > megaFree(st) ? " No cabe todo lo pendiente: se subirá hasta llenar la cuenta." : "";
+  const hint = `Guardado en MEGA: ${saved}. Todo va cifrado con tu contraseña. ${megaSpaceText(st)}${full}${st.offline ? ` ${st.offline} están en una unidad desconectada.` : ""}`;
+  const c = await choose("Copia en MEGA", items, hint);
+  if (c === "subir") return megaUpload(false);
+  if (c === "recuperar") return megaRestore();
+  if (c === "abrir") return invoke("plugin:opener|open_url", { url: "https://mega.nz/fm" }).catch(() => toast("Abre mega.nz en el navegador", 6000));
+  if (c === "auto") {
+    await invoke("mega_set_auto", { auto: !st.auto });
+    toast(st.auto ? "Copia automática desactivada." : "Copia automática activada: lo nuevo se subirá al abrir la app.", 6000);
+    if (!st.auto) megaAuto(0);
+    return refreshToolsIfOpen();
+  }
+  if (c === "olvidar") {
+    const ok = await confirmDialog("¿Desconectar MEGA de este dispositivo?",
+      [["La copia que ya está en MEGA no se borra. Podrás volver a conectarla con la misma cuenta y la misma contraseña de la copia."]], "Desconectar");
+    if (!ok) return;
+    const done = await invoke("mega_forget").then(() => true).catch((e) => { toast(String(e), 7000); return false; });
+    if (done) toast("MEGA desconectado de este dispositivo.");
+    return refreshToolsIfOpen();
+  }
+}
+async function megaSetup() {
+  // Paso 1: la cuenta de MEGA.
+  let email = "", info = null, askCode = false;
+  while (!info) {
+    const mail = el("input", { class: "input", type: "email", value: email, placeholder: "Correo de tu cuenta de MEGA", autocomplete: "username", spellcheck: "false" });
+    const pass = el("input", { class: "input", type: "password", placeholder: "Contraseña de MEGA", autocomplete: "current-password" });
+    const code = el("input", { class: "input", type: "text", inputmode: "numeric", placeholder: "Código de 6 cifras de tu app de verificación", autocomplete: "one-time-code" });
+    for (const i of [mail, pass, code]) i.addEventListener("keydown", (e) => { if (e.key === "Enter") $("c-ok").click(); });
+    setTimeout(() => (email ? pass : mail).focus(), 0);
+    const box = el("div", { class: "mega-form" }, megaGuide(), mail, pass, askCode ? code : null);
+    const ok = await confirmDialog("Copia en MEGA (20 GB gratis) · paso 1 de 2",
+      [["Guarda tus fotos y vídeos en tu cuenta de MEGA. La app los cifra con tu contraseña antes de subirlos: ni MEGA ni nadie puede verlos."]],
+      "Entrar", box, false);
+    if (!ok) return;
+    email = mail.value.trim();
+    if (!email || !pass.value) { toast("Escribe el correo y la contraseña de MEGA."); continue; }
+    toast("Entrando en MEGA…", 20000);
+    info = await invoke("mega_login", { email, password: pass.value, mfa: askCode ? code.value.trim() : null })
+      .catch((e) => { const m = String(e); if (m.includes("dos pasos") || m.includes("verificación")) askCode = true; toast(m, 9000); return null; });
+  }
+  $("toast").hidden = true;
+  // Paso 2: la contraseña de la copia.
+  const space = info.total ? `Tu cuenta tiene ${fmtSize(Math.max(0, info.total - info.used))} libres de ${fmtSize(info.total)}.` : "";
+  for (;;) {
+    const pw1 = el("input", { class: "input", type: "password", autocomplete: "new-password", placeholder: info.has_backup ? "Tu contraseña de la copia" : "Contraseña de la copia (mínimo 8 caracteres)" });
+    const pw2 = el("input", { class: "input", type: "password", autocomplete: "new-password", placeholder: "Repite la contraseña" });
+    const understand = el("input", { type: "checkbox" });
+    const auto = el("input", { type: "checkbox" });
+    auto.checked = !isMobile();
+    setTimeout(() => pw1.focus(), 0);
+    const box = el("div", {}, pw1, info.has_backup ? null : pw2,
+      info.has_backup ? null : el("label", { class: "tg-check" }, understand,
+        el("span", {}, el("strong", {}, "Entiendo que si olvido la contraseña de la copia, las fotos no se pueden recuperar."), " Nadie puede recuperarla, tampoco MEGA ni App Fotos. Apúntala en un papel y guárdala.")),
+      el("label", { class: "tg-check" }, auto, el("span", {}, "Subir las fotos nuevas automáticamente al abrir la app", isMobile() ? " (usa internet: mejor con WiFi)" : "")));
+    const ok = await confirmDialog("Paso 2 de 2 · La contraseña de la copia",
+      info.has_backup
+        ? [[`Conectado con ${info.email}. ${space}`], ["Ya hay una copia de App Fotos en esta cuenta: escribe la misma contraseña de la copia que usaste la primera vez."]]
+        : [[`Conectado con ${info.email}. ${space}`], ["Crea la contraseña que cifrará tus fotos. Puede ser distinta de la de MEGA (mejor así)."], ["Si pierdes esta contraseña, pierdes la copia.", "warn-text"]],
+      "Guardar", box, false);
+    if (!ok) return;
+    if (!info.has_backup) {
+      if (pw1.value.length < 8) { toast("La contraseña debe tener al menos 8 caracteres."); continue; }
+      if (pw1.value !== pw2.value) { toast("Las contraseñas no coinciden."); continue; }
+      if (!understand.checked) { toast("Marca la casilla para confirmar que lo entiendes."); continue; }
+    }
+    toast("Preparando la copia…", 15000);
+    const done = await invoke("mega_setup", { password: pw1.value, auto: auto.checked })
+      .then(() => true).catch((e) => { toast(String(e), 9000); return false; });
+    if (done) break;
+  }
+  $("toast").hidden = true;
+  const st = await megaStatus();
+  refreshToolsIfOpen();
+  if (!st || !st.pending) return toast(st && st.in_cloud ? `Conectado. La copia ya tiene ${st.in_cloud} fotos y vídeos.` : "Conectado. Cuando añadas fotos, se subirán.", 7000);
+  const free = megaFree(st);
+  const go = await confirmDialog("¡Listo!",
+    [[`Hay ${st.pending} fotos y vídeos por subir (${fmtSize(st.pending_bytes)}).`],
+     st.total && st.pending_bytes > free ? [`En tu cuenta de MEGA quedan ${fmtSize(free)}: no cabe todo. Se subirán hasta llenarla y te avisaré. No se borra nada.`, "warn-text"] : null,
+     ["La primera copia puede tardar horas si tienes muchas fotos. Puedes seguir usando la app; si la cierras, continúa la próxima vez donde se quedó, sin repetir lo ya subido.", "hint"]],
+    "Empezar la copia", null, false);
+  if (go) megaUpload(false);
+}
+async function megaUpload(quiet) {
+  const r = await invoke("mega_upload_start", { quiet }).then(() => true).catch((e) => { if (!quiet) toast(String(e), 7000); return false; });
+  if (r && !quiet) megaBar("Preparando la copia en MEGA…", "", 0);
+  if (r) S.megaQuiet = quiet;
+}
+async function megaRestore() {
+  toast("Consultando la copia en MEGA…", 15000);
+  const plan = await invoke("mega_restore_plan").catch((e) => { toast(String(e), 8000); return null; });
+  if (!plan) return;
+  $("toast").hidden = true;
+  let all = false;
+  if (!plan.missing) {
+    const again = await confirmDialog("Todo está en este dispositivo",
+      [[`Las ${plan.in_cloud} fotos y vídeos de la copia ya están en este dispositivo.`], ["Si quieres, puedes descargar igualmente una copia de todas.", "hint"]],
+      "Descargar todas", null, false);
+    if (!again) return;
+    all = true;
+  }
+  const n = all ? plan.in_cloud : plan.missing;
+  const bytes = all ? plan.cloud_bytes : plan.missing_bytes;
+  let dest = null;
+  if (!isMobile()) {
+    dest = await invoke("plugin:dialog|open", { options: { directory: true, multiple: false, title: "¿Dónde guardo las fotos recuperadas?" } }).catch(() => null);
+    if (!dest) return;
+  }
+  const ok = await confirmDialog("¿Recuperar fotos?",
+    [[`Se descargarán y descifrarán ${n} fotos y vídeos (${fmtSize(bytes)}).`],
+     [`Se guardan en la carpeta «Restauradas de MEGA»${isMobile() ? " dentro de Imágenes" : ""}, ordenadas por año y mes, y después aparecen en la app. No se borra ni se sobrescribe nada.`, "hint"],
+     ["MEGA limita las descargas gratis por día: si se para, vuelve a pulsar «Recuperar» más tarde y seguirá donde se quedó.", "hint"]],
+    "Recuperar", null, false);
+  if (!ok) return;
+  const started = await invoke("mega_restore_start", { dest, all }).then(() => true).catch((e) => { toast(String(e), 7000); return false; });
+  if (started) { S.megaQuiet = false; megaBar("Recuperando de MEGA…", "", 0); }
+}
+function megaBar(title, detail, pct) {
+  $("megabar").hidden = false;
+  $("mega-title").textContent = title;
+  $("mega-detail").textContent = detail;
+  $("mega-fill").style.width = `${pct}%`;
+  $("mega-cancel").disabled = false;
+}
+listen("mega-progress", (e) => {
+  const [p, kind, quiet] = e.payload;
+  if (quiet && $("megabar").hidden && !p.bytes_done) return; // la automática no molesta al empezar
+  const verb = kind === "restore" ? "Recuperando de MEGA" : "Guardando en MEGA";
+  const pct = p.bytes_total ? (100 * p.bytes_done) / p.bytes_total : p.total ? (100 * p.done) / p.total : 0;
+  megaBar(p.total ? `${verb} ${Math.min(p.done + 1, p.total)} de ${p.total}` : `${verb}…`,
+    p.current ? `${p.current} · cifrado` : "", pct);
+});
+listen("mega-done", async (e) => {
+  const d = e.payload;
+  $("megabar").hidden = true;
+  const st = await megaStatus();
+  refreshToolsIfOpen();
+  if (d.error) {
+    if (!d.quiet) toast(`No se pudo terminar: ${d.error}`, 9000);
+    return;
+  }
+  if (d.kind === "upload") {
+    const r = d.upload;
+    if (r.full) {
+      // Aviso aunque sea la automática: es importante.
+      return toast(`Tu cuenta de MEGA está llena: ${r.uploaded} subidas, ${r.left} se quedaron sin subir. Libera espacio en MEGA o usa otra copia (Telegram o un disco). No se ha borrado nada.`, 15000);
+    }
+    if (d.quiet && !r.uploaded && !r.failed.length) return;
+    const extra = r.failed.length ? ` ${r.failed.length} no se pudieron subir (${r.failed[0][1]}). Se intentará otra vez.` : "";
+    const space = r.total ? ` Quedan ${fmtSize(Math.max(0, r.total - r.used))} libres.` : "";
+    const low = r.total && r.total - r.used < 1024 ** 3 ? " ¡Queda poco espacio en MEGA!" : "";
+    toast(`${r.cancelled ? "Copia parada" : "Copia en MEGA al día"}: ${r.uploaded} subidas. En total, ${r.in_cloud} guardadas.${space}${low}${extra}`, 9000);
+  } else {
+    const r = d.restore;
+    const extra = r.failed.length ? ` ${r.failed.length} no se pudieron recuperar (${r.failed[0][1]}).` : "";
+    toast(`${r.cancelled ? "Recuperación parada" : "Recuperación terminada"}: ${r.restored} fotos.${extra}`, 10000);
+    if (r.restored) setTimeout(() => invoke("add_folder", { path: r.folder }).then(() => setScanning(true)).catch(() => {}), 500);
+  }
+  void st;
+});
+$("mega-cancel").addEventListener("click", () => {
+  invoke("mega_cancel");
+  $("mega-cancel").disabled = true;
+  $("mega-title").textContent = "Parando… (lo ya subido queda guardado)";
+});
+/// Copia automática: sube lo nuevo en segundo plano, sin preguntar.
+async function megaAuto(delay = 20000) {
+  setTimeout(async () => {
+    const st = await megaStatus();
+    if (st && st.configured && st.auto && !st.running && st.pending) megaUpload(true);
   }, delay);
 }
 
@@ -2201,7 +2454,19 @@ function renderPersons(v) {
       el("div", { class: "cards persons" }, shown.map(personCard)));
   }
   if (hidden.length) {
-    v.append(el("h2", { class: "tools-sub" }, "Ocultas"), el("div", { class: "cards persons" }, hidden.map(personCard)));
+    // Plegadas: solo se ven si el usuario pulsa «Ocultas».
+    const open = !!S.showHiddenPersons;
+    const list = el("div", { class: "cards persons", hidden: !open }, open ? hidden.map(personCard) : []);
+    const head = el("button", { class: "hidden-toggle", "aria-expanded": String(open), onclick: () => {
+      S.showHiddenPersons = !S.showHiddenPersons;
+      const now = S.showHiddenPersons;
+      if (now && !list.children.length) list.append(...hidden.map(personCard));
+      list.hidden = !now;
+      head.setAttribute("aria-expanded", String(now));
+      arrow.textContent = now ? "▾" : "▸";
+    } }, el("span", { class: "arrow" }, open ? "▾" : "▸"), ` Ocultas (${hidden.length})`);
+    const arrow = head.querySelector(".arrow");
+    v.append(head, list);
   }
 }
 async function newPerson() {
@@ -2526,6 +2791,13 @@ function tgCardText() {
   if (t.running) return "Copia en marcha…";
   return t.pending ? `${t.in_cloud} guardadas · ${t.pending} por subir` : `Al día · ${t.in_cloud} fotos y vídeos guardados, cifrados`;
 }
+function megaCardText() {
+  const t = S.mega;
+  if (!t || !t.configured) return "Otra opción: 20 GB gratis en MEGA, cifrado";
+  if (t.running) return "Copia en marcha…";
+  const free = t.total ? ` · quedan ${fmtSize(Math.max(0, t.total - t.used))}` : "";
+  return t.pending ? `${t.in_cloud} guardadas · ${t.pending} por subir${free}` : `Al día · ${t.in_cloud} fotos y vídeos guardados${free}`;
+}
 function renderTools(v) {
   const sp = S.space?.report;
   const card = (iconPath, title, text, onclick, extra) => el("button", { class: "tool-card", onclick },
@@ -2540,10 +2812,14 @@ function renderTools(v) {
         ? `Automática a ${S.autoTargets.map((t) => `«${t.label}»`).join(", ")} · última: ${sinceText(S.autoTargets.map((t) => t.last).filter(Boolean).sort().pop())}`
         : isMobile() ? "Copia tus fotos a la tarjeta SD; solo lo nuevo" : "Copia tus fotos a un pendrive o disco; solo lo nuevo", () => safe(backupFlow)),
     card(ICON_CLOUD, "Copia en Telegram (gratis)", tgCardText(), () => safe(telegramFlow)),
+    card(ICON_MEGA, "Copia en MEGA (20 GB gratis)", megaCardText(), () => safe(megaFlow)),
     isMobile()
       ? card("M20 18c1.1 0 2-.9 2-2V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z", "Enviar al ordenador", "Pasa las fotos al PC por el WiFi de casa", () => safe(() => sendFlow([])))
       : card("M17 1H7a2 2 0 0 0-2 2v18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3a2 2 0 0 0-2-2zm0 18H7V5h10v14zm-5-3 4-4h-3V7h-2v5H8z", "Recibir del teléfono", "Guarda aquí las fotos del móvil por el WiFi de casa", () => safe(receiveFlow)),
     isMobile() ? null : card(ICON_GOOGLE, "Unir Google Fotos", "Trae las fotos de una o varias cuentas de Google, ordenadas y sin repetir", () => safe(takeoutFlow)),
+    isMobile() && window.AppFotosAndroid?.lockAvailable ? card("M17.81 4.47c-.08 0-.16-.02-.23-.06C15.66 3.42 14 3 12.01 3c-1.98 0-3.86.47-5.57 1.41-.24.13-.54.04-.68-.2a.506.506 0 0 1 .2-.68C7.82 2.52 9.86 2 12.01 2c2.13 0 3.99.47 6.03 1.52.25.13.34.43.21.67a.49.49 0 0 1-.44.28zM3.5 9.72a.5.5 0 0 1-.41-.79c.99-1.4 2.25-2.5 3.75-3.27C9.98 4.04 14 4.03 17.15 5.65c1.5.77 2.76 1.86 3.75 3.25a.5.5 0 0 1-.12.7c-.23.16-.54.11-.7-.12a9.388 9.388 0 0 0-3.39-2.94c-2.87-1.47-6.54-1.47-9.4.01-1.36.7-2.5 1.7-3.4 2.96-.08.14-.23.21-.39.21zm6.25 12.07a.47.47 0 0 1-.35-.15c-.87-.87-1.34-1.43-2.01-2.64-.69-1.23-1.05-2.73-1.05-4.34 0-2.97 2.54-5.39 5.66-5.39s5.66 2.42 5.66 5.39c0 .28-.22.5-.5.5s-.5-.22-.5-.5c0-2.42-2.09-4.39-4.66-4.39-2.57 0-4.66 1.97-4.66 4.39 0 1.44.32 2.77.93 3.85.64 1.15 1.08 1.64 1.85 2.42.19.2.19.51 0 .71-.11.1-.24.15-.37.15z",
+      "Bloqueo con huella", window.AppFotosAndroid.lockEnabled() ? "Activado: pide tu huella o PIN al abrir la app" : "Desactivado · pide tu huella o PIN al abrir la app",
+      () => lockToggle()) : null,
     card(ICON.lock, "Carpeta privada", S.priv?.has_pin ? "Protegida con tu PIN" : "Esconde fotos con un PIN", () => go({ kind: "privada" })),
     isMobile() ? card("M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z", "Papelera",
       sp && sp.trash_count ? `${sp.trash_count} fotos · se borran solas a los 30 días` : "Fotos eliminadas en los últimos 30 días", () => go({ kind: "papelera" })) : null,
@@ -2563,6 +2839,19 @@ function renderTools(v) {
         vol.connected ? `${vol.photo_count} fotos` : "No conectada", () => go({ kind: "unidad", id: vol.id })))));
   }
   v.append(el("p", { class: "hint", style: "margin-top:24px" }, $("version").textContent || ""));
+}
+
+// ---------- teléfono: bloqueo opcional con huella (desactivado por defecto) ----------
+function lockToggle() {
+  const A = window.AppFotosAndroid;
+  if (!A.lockAvailable()) {
+    return toast("Primero pon un bloqueo de pantalla en el teléfono (huella, PIN o patrón), en los Ajustes del teléfono.", 7000);
+  }
+  window.appLockChanged = (on) => {
+    toast(on ? "Bloqueo activado: la app pedirá tu huella o PIN al abrirla." : "Bloqueo desactivado.");
+    if (S.view.kind === "herramientas") renderView();
+  };
+  A.setLock(!A.lockEnabled());
 }
 
 // ---------- teléfono: zonas tapadas por la cámara y las barras ----------
@@ -2781,7 +3070,7 @@ async function askPin(title, hint) {
   return ok ? i.value.trim() : null;
 }
 async function createPin() {
-  const a = await askPin("Crea un PIN", "Al menos 4 números. Si lo olvidas, no podrás abrir la carpeta privada.");
+  const a = await askPin("Crea un PIN", "4 números (o hasta 12 si quieres más seguridad). Si lo olvidas, no podrás abrir la carpeta privada.");
   if (a == null) return false;
   const b = await askPin("Repite el PIN");
   if (b == null) return false;
@@ -2802,7 +3091,7 @@ async function unlockPrivate() {
 async function changePin() {
   const cur = await askPin("PIN actual");
   if (cur == null) return;
-  const a = await askPin("Nuevo PIN", "Al menos 4 números.");
+  const a = await askPin("Nuevo PIN", "4 números (o hasta 12 si quieres más seguridad).");
   if (a == null) return;
   await safe(async () => { await invoke("private_set_pin", { current: cur, pin: a }); toast("PIN cambiado."); });
 }
@@ -3110,6 +3399,7 @@ listen("scan-done", async (e) => {
   invoke("content_start").catch(() => {});
   invoke("faces_start").catch(() => {});
   telegramAuto(3000);
+  megaAuto(6000);
   if (error) return toast(`No se pudo terminar: ${error}`, 8000);
   const parts = [];
   if (sum("added")) parts.push(`${sum("added")} nuevas`);
@@ -3127,7 +3417,7 @@ listen("scan-done", async (e) => {
 let lastAutoScan = 0;
 async function autoScan(force = false) {
   const now = Date.now();
-  if (!force && now - lastAutoScan < 90 * 1000) return;  // no más de una vez cada minuto y medio
+  if (!force && now - lastAutoScan < 15 * 1000) return;  // como mucho una vez cada 15 s
   if (!$("scanbar").hidden) return;  // ya hay un escaneo a la vista
   lastAutoScan = now;
   await invoke("auto_scan").catch(() => {});
@@ -3289,22 +3579,24 @@ document.addEventListener("keydown", (e) => {
     // Al volver de Ajustes (permiso), recargar.
     document.addEventListener("visibilitychange", () => { if (!document.hidden) safe(loadOverview); });
   }
-  await safe(loadOverview);
-  await safe(loadPhotos);
-  await loadAutoTargets();
-  await checkDrives();
-  setInterval(checkDrives, 4000);
-  // Al volver a la app (móvil) también se mira si toca copia automática.
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && isMobile()) setTimeout(autoBackupCheck, 2000); });
   // Fotos nuevas en las carpetas ya añadidas: se buscan solas al abrir la app,
   // al volver a ella y cada pocos minutos. Solo se leen los archivos nuevos.
-  setTimeout(() => autoScan(true), 2500);
-  setInterval(() => autoScan(), (isMobile() ? 5 : 10) * 60 * 1000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => autoScan(), 800); });
+  // Se programa lo primero, para que nada de lo que viene después lo impida.
+  setTimeout(() => autoScan(true), 1500);
+  setInterval(() => autoScan(), (isMobile() ? 3 : 10) * 60 * 1000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => autoScan(), 600); });
   window.addEventListener("focus", () => autoScan());
+  await safe(loadOverview);
+  await safe(loadPhotos);
+  await safe(loadAutoTargets);
+  await checkDrives().catch(() => {});
+  setInterval(() => checkDrives().catch(() => {}), 4000);
+  // Al volver a la app (móvil) también se mira si toca copia automática.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && isMobile()) setTimeout(autoBackupCheck, 2000); });
   await checkLowSpace();
   invoke("content_start").catch(() => {});
   invoke("faces_start").catch(() => {});
   setInterval(checkLowSpace, 10 * 60 * 1000);
   telegramAuto();
+  megaAuto();
 })();

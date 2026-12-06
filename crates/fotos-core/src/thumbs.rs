@@ -27,21 +27,69 @@ pub fn make_thumb(
     orientation: u32,
     out: &Path,
 ) -> Result<ThumbInfo, String> {
-    let d = crate::decode::decode(bytes)?;
-    let img = if d.oriented { d.img } else { apply_orientation(d.img, orientation) };
-    let (width, height) = (img.width(), img.height());
+    // JPEG (casi todas las fotos de móvil): se decodifica ya reducido, mucho
+    // más rápido que abrirlo entero para luego achicarlo.
+    let (img, width, height) = match decode_jpeg_reduced(bytes, SHARP_SIZE) {
+        Some((img, w, h)) => {
+            let img = apply_orientation(img, orientation);
+            let (w, h) = if matches!(orientation, 5..=8) { (h, w) } else { (w, h) };
+            (img, w, h)
+        }
+        None => {
+            let d = crate::decode::decode(bytes)?;
+            let img = if d.oriented { d.img } else { apply_orientation(d.img, orientation) };
+            let (w, h) = (img.width(), img.height());
+            (img, w, h)
+        }
+    };
     let sharpness = sharpness(&img);
     if !out.exists() {
         if let Some(dir) = out.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let t = img.thumbnail(THUMB_SIZE, THUMB_SIZE).to_rgb8();
-        let tmp = out.with_extension("tmp");
+        let tmp = unique_tmp(out);
         t.save_with_format(&tmp, image::ImageFormat::Jpeg)
             .map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, out).map_err(|e| e.to_string())?;
     }
     Ok(ThumbInfo { width, height, sharpness })
+}
+
+/// Tamaño al que se mide la nitidez (y mínimo al que se decodifica un JPEG).
+const SHARP_SIZE: u32 = 800;
+
+/// Decodifica un JPEG directamente a 1/2, 1/4 u 1/8 de su tamaño (lo justo
+/// para que el lado mayor no baje de `min_side`). Devuelve la imagen y el
+/// tamaño original. `None` si no es un JPEG normal (se usa el camino general).
+pub(crate) fn decode_jpeg_reduced(bytes: &[u8], min_side: u32) -> Option<(DynamicImage, u32, u32)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut dec = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+    dec.read_info().ok()?;
+    let info = dec.info()?;
+    let (w, h) = (info.width as u32, info.height as u32);
+    let long = w.max(h).max(1);
+    let k = (min_side as f64 / long as f64).min(1.0);
+    let req_w = ((w as f64 * k).ceil() as u16).max(1);
+    let req_h = ((h as f64 * k).ceil() as u16).max(1);
+    let (sw, sh) = dec.scale(req_w, req_h).ok()?;
+    let px = dec.decode().ok()?;
+    let img = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => DynamicImage::ImageRgb8(image::RgbImage::from_raw(sw as u32, sh as u32, px)?),
+        jpeg_decoder::PixelFormat::L8 => DynamicImage::ImageLuma8(image::GrayImage::from_raw(sw as u32, sh as u32, px)?),
+        _ => return None,
+    };
+    Some((img, w, h))
+}
+
+/// Nombre temporal propio: varios hilos pueden estar haciendo la misma
+/// miniatura (dos copias de la misma foto) sin pisarse.
+pub(crate) fn unique_tmp(out: &Path) -> PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    out.with_extension(format!("{}-{n}.tmp", std::process::id()))
 }
 
 /// Copia JPEG grande (lado mayor `max`) para ver en el visor los formatos que
@@ -175,4 +223,45 @@ pub fn dhash(img: &DynamicImage) -> i64 {
         }
     }
     h as i64
+}
+
+/// Segunda «huella» visual de 64 bits (pHash, con la transformada del coseno).
+/// Aguanta mejor que `dhash` la compresión, el cambio de tamaño y retoques de
+/// brillo, así que sirve para reconocer la misma foto guardada de otra forma
+/// (la copia de WhatsApp, la de Google Fotos…). Se usan las dos juntas para no
+/// confundir fotos distintas.
+pub fn phash(img: &DynamicImage) -> i64 {
+    const N: usize = 32;
+    let g = img.resize_exact(N as u32, N as u32, image::imageops::FilterType::Triangle).to_luma8();
+    let px: Vec<f64> = g.pixels().map(|p| p[0] as f64).collect();
+    // Tabla de cosenos: solo hacen falta las 8 primeras frecuencias.
+    let mut cos = [[0f64; N]; 8];
+    for (u, row) in cos.iter_mut().enumerate() {
+        for (x, c) in row.iter_mut().enumerate() {
+            *c = (std::f64::consts::PI * u as f64 * (2 * x + 1) as f64 / (2 * N) as f64).cos();
+        }
+    }
+    // Primero por filas (8 frecuencias × 32 filas), luego por columnas.
+    let mut rows = [[0f64; 8]; N];
+    for y in 0..N {
+        for u in 0..8 {
+            rows[y][u] = (0..N).map(|x| px[y * N + x] * cos[u][x]).sum();
+        }
+    }
+    let mut coef = [0f64; 64];
+    for v in 0..8 {
+        for u in 0..8 {
+            coef[v * 8 + u] = (0..N).map(|y| rows[y][u] * cos[v][y]).sum();
+        }
+    }
+    // Mediana sin el término constante (el brillo medio).
+    let mut s: Vec<f64> = coef[1..].to_vec();
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let med = s[s.len() / 2];
+    let mut h: u64 = 0;
+    for c in coef.iter() {
+        h = (h << 1) | (*c > med) as u64;
+    }
+    // Nunca 0: 0 significa «no se pudo calcular».
+    (h | 1) as i64
 }

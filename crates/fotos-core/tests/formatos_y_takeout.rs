@@ -195,3 +195,55 @@ fn takeout_mejora_la_fecha_de_una_copia_ya_catalogada() {
     assert_eq!(tl[0].date.as_deref(), Some(local(1_400_000_000).as_str()));
     assert_eq!(tl[0].lat, Some(45.0));
 }
+
+#[test]
+fn fechas_ya_catalogadas_se_corrigen_sin_perder_las_manuales() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let data = base.join("perfil/AppFotos");
+    let db = data.join("catalogo.db");
+    let opts = ScanOptions { thumbs_dir: data.join("miniaturas") };
+    let fotos = base.join("D/Fotos");
+    write(&fotos.join("Screenshot_2023-11-05-14-30-22.png"), &{
+        let mut v = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(40, 30))
+            .write_to(&mut std::io::Cursor::new(&mut v), image::ImageFormat::Png)
+            .unwrap();
+        v
+    });
+    write(&fotos.join("corregida 2020-01-01.jpg"), &jpeg(30, 20, 4));
+    // Vídeo cuyo móvil guardó la hora local como si fuera UTC: dentro pone 2 h más.
+    let name_time = chrono::NaiveDateTime::parse_from_str("2023-11-05 14:30:22", "%Y-%m-%d %H:%M:%S").unwrap();
+    use chrono::TimeZone;
+    let shifted = chrono::Local.from_local_datetime(&name_time).unwrap().timestamp() + 7200;
+    write(&fotos.join("VID_20231105_143022.mp4"), &mp4_with_date(shifted));
+    let vols = FakeVolumes::new();
+    vols.connect("USB-1", "Disco", &base.join("D"), true);
+    {
+        let catalog = Catalog::open(&db).unwrap();
+        scan(&catalog, &vols, &fotos, &opts, &AtomicBool::new(false), |_| {}).unwrap();
+        let tl = catalog.timeline(None).unwrap();
+        let by = |n: &str| tl.iter().find(|p| p.name == n).unwrap().clone();
+        assert_eq!(by("Screenshot_2023-11-05-14-30-22.png").date.as_deref(), Some("2023-11-05T14:30:22"));
+        assert_eq!(by("VID_20231105_143022.mp4").date.as_deref(), Some("2023-11-05T14:30:22"));
+        // Simular lo que guardó una versión anterior: fechas mal y una corrección manual.
+        let c = catalog.conn();
+        c.execute_batch(
+            "UPDATE photos SET taken_at = '2026-12-01T10:00:00', date_source = 'file' WHERE kind = 'image';
+             UPDATE photos SET taken_at = '2023-11-05T16:30:22', date_source = 'video' WHERE kind = 'video';
+             UPDATE files SET meta_ver = 2; DELETE FROM meta WHERE k = 'redate_videos';",
+        )
+        .unwrap();
+        let id = by("corregida 2020-01-01.jpg").id;
+        catalog.set_user_date(id, Some("2019-05-05T12:00:00")).unwrap();
+    }
+    let catalog = Catalog::open(&db).unwrap(); // al abrir: vídeos corregidos
+    scan(&catalog, &vols, &fotos, &opts, &AtomicBool::new(false), |_| {}).unwrap(); // fotos releídas
+    let tl = catalog.timeline(None).unwrap();
+    let by = |n: &str| tl.iter().find(|p| p.name == n).unwrap().clone();
+    assert_eq!(by("Screenshot_2023-11-05-14-30-22.png").date.as_deref(), Some("2023-11-05T14:30:22"));
+    assert_eq!(by("VID_20231105_143022.mp4").date.as_deref(), Some("2023-11-05T14:30:22"));
+    let m = by("corregida 2020-01-01.jpg");
+    assert_eq!(m.date.as_deref(), Some("2019-05-05T12:00:00"), "la corrección manual se respeta");
+    assert_eq!(m.date_source, "manual");
+}

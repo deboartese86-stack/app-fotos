@@ -41,6 +41,8 @@ struct Fake {
     files: Vec<(String, String, Vec<u8>)>, // file_id, nombre, bytes
     pinned: Option<usize>,
     throttled: bool,
+    /// Simula que se corta la conexión tras tantos archivos guardados.
+    fail_after: Option<usize>,
 }
 
 fn json(r: tiny_http::Request, v: serde_json::Value) {
@@ -92,6 +94,10 @@ fn start_fake() -> (String, Arc<Mutex<Fake>>) {
                         json(r, serde_json::json!({"ok": false, "error_code": 429, "description": "Too Many Requests", "parameters": {"retry_after": 0}}));
                         continue;
                     }
+                    if f.fail_after.is_some_and(|n| f.files.len() >= n) {
+                        let _ = r.respond(tiny_http::Response::empty(502));
+                        continue;
+                    }
                     let ct = r.headers().iter().find(|h| h.field.equiv("Content-Type")).unwrap().value.to_string();
                     let boundary = ct.split("boundary=").nth(1).unwrap().to_string();
                     let mut body = Vec::new();
@@ -132,6 +138,7 @@ fn copia_cifrada_en_telegram_y_restaurar_en_otro_dispositivo() {
     let (addr, fake) = start_fake();
     std::env::set_var("APPFOTOS_TELEGRAM_API", &addr);
     std::env::set_var("APPFOTOS_TELEGRAM_CHUNK", "1500"); // trocear fotos pequeñas
+    std::env::set_var("APPFOTOS_TELEGRAM_GAP_MS", "0");
     let token = "TOKEN:123456789abcdefghij";
     let no = AtomicBool::new(false);
     let t = tempfile::tempdir().unwrap();
@@ -226,4 +233,90 @@ fn copia_cifrada_en_telegram_y_restaurar_en_otro_dispositivo() {
     scan(&cat_b, &vols_b, &dest, &ScanOptions { thumbs_dir: data_b.join("miniaturas") }, &no, |_| {}).unwrap();
     assert_eq!(telegram::status(&cat_b, &data_b).unwrap().uploaded, 3);
     assert_eq!(telegram::upload(&cat_b, &data_b, &no, |_| {}).unwrap().uploaded, 0);
+
+    // ---- Dispositivo C: fotos pequeñas en paquetes, vídeo grande troceado,
+    // corte de conexión a mitad y seguir donde se quedó.
+    std::env::set_var("APPFOTOS_TELEGRAM_CHUNK", "20000");
+    std::env::set_var("APPFOTOS_TELEGRAM_WORKERS", "1");
+    let cel = t.path().join("cel");
+    for i in 0..6u8 {
+        put(&cel.join(format!("DCIM/IMG_2023010{}_101010.jpg", i + 1)), &jpeg(10 + i));
+    }
+    let big = noise_jpeg(77);
+    assert!(big.len() > 60_000, "{}", big.len());
+    put(&cel.join("DCIM/IMG_20220101_101010.jpg"), &big);
+    let small_sizes: Vec<usize> = (0..6u8).map(|i| jpeg(10 + i).len()).collect();
+    assert!(small_sizes.iter().all(|&n| n < 10_000), "{small_sizes:?}");
+    let vols_c = FakeVolumes::new();
+    vols_c.connect("CEL", "CEL", &cel, false);
+    let data_c = t.path().join("datos-c");
+    let cat_c = Catalog::open(&data_c.join("catalogo.db")).unwrap();
+    scan(&cat_c, &vols_c, &cel, &ScanOptions { thumbs_dir: data_c.join("miniaturas") }, &no, |_| {}).unwrap();
+    telegram::setup(&data_c, token, 42, "Deb", "mi contraseña larga", true).unwrap();
+    assert_eq!(telegram::status(&cat_c, &data_c).unwrap().pending, 7);
+
+    // Se corta Telegram cuando el archivo grande lleva 2 partes subidas
+    // (es el más antiguo y va primero).
+    let before = fake.lock().unwrap().files.len();
+    fake.lock().unwrap().fail_after = Some(before + 2);
+    let mut seen_progress = Vec::new();
+    let r1 = telegram::upload(&cat_c, &data_c, &no, |p| seen_progress.push((p.done, p.total))).unwrap();
+    assert_eq!(r1.uploaded, 0);
+    // Sin conexión: un solo aviso, no uno por foto.
+    assert_eq!(r1.failed.len(), 1, "{:?}", r1.failed);
+    assert!(r1.failed[0].1.starts_with("No hay conexión"));
+    // El avance empieza contando lo que ya estaba (3 de A sincronizadas).
+    assert_eq!(seen_progress.first().unwrap(), &(0, 7));
+    assert!(seen_progress.windows(2).all(|w| w[1].0 >= w[0].0));
+    let after1 = fake.lock().unwrap().files.len();
+    assert_eq!(after1, before + 2);
+    assert_eq!(std::fs::read_dir(data_c.join("telegram-a-medias")).unwrap().count(), 1);
+
+    // Vuelve la conexión: del grande solo se suben las partes que faltaban,
+    // y las 6 pequeñas van juntas en paquetes.
+    fake.lock().unwrap().fail_after = None;
+    let r2 = telegram::upload(&cat_c, &data_c, &no, |_| {}).unwrap();
+    assert_eq!((r2.uploaded, r2.failed.len()), (7, 0), "{:?}", r2.failed);
+    let big_parts = big.len().div_ceil(20_000);
+    let sent2: Vec<String> = fake.lock().unwrap().files[after1..].iter().map(|x| x.1.clone()).collect();
+    let data_msgs = sent2.iter().filter(|n| n.starts_with("af-")).count();
+    let pointers = sent2.iter().filter(|n| n.starts_with("appfotos-indice")).count();
+    assert_eq!(pointers, 1);
+    // partes que faltaban + paquetes + 1 parte del índice: 6 fotos en ≤ 2 mensajes.
+    let packs = data_msgs - (big_parts - 2) - 1;
+    assert!((1..=2).contains(&packs), "{data_msgs} {big_parts} {sent2:?}");
+    assert_eq!(std::fs::read_dir(data_c.join("telegram-a-medias")).unwrap().count(), 0);
+    assert_eq!(telegram::status(&cat_c, &data_c).unwrap().pending, 0);
+    // Una tercera vez no sube nada.
+    let n3 = fake.lock().unwrap().files.len();
+    assert_eq!(telegram::upload(&cat_c, &data_c, &no, |_| {}).unwrap().uploaded, 0);
+    assert_eq!(fake.lock().unwrap().files.len(), n3);
+
+    // ---- Dispositivo D: recupera todo (paquetes y troceados) idéntico.
+    let data_d = t.path().join("datos-d");
+    let cat_d = Catalog::open(&data_d.join("catalogo.db")).unwrap();
+    telegram::setup(&data_d, token, 42, "Deb", "mi contraseña larga", true).unwrap();
+    let dest_d = t.path().join("restaurar-d");
+    let rr = telegram::restore(&cat_d, &data_d, &dest_d, false, &no, |_| {}).unwrap();
+    assert_eq!((rr.restored, rr.failed.len()), (10, 0), "{:?}", rr.failed);
+    let root = dest_d.join(telegram::RESTORE_DIR);
+    assert_eq!(std::fs::read(root.join("2022/01 enero/IMG_20220101_101010.jpg")).unwrap(), big);
+    for i in 0..6u8 {
+        assert_eq!(std::fs::read(root.join(format!("2023/01 enero/IMG_2023010{}_101010.jpg", i + 1))).unwrap(), jpeg(10 + i));
+    }
+    // Originales del teléfono intactos.
+    assert_eq!(std::fs::read(cel.join("DCIM/IMG_20220101_101010.jpg")).unwrap(), big);
+}
+
+fn noise_jpeg(seed: u32) -> Vec<u8> {
+    let mut x = seed;
+    let img = image::RgbImage::from_fn(300, 220, |_, _| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        image::Rgb([x as u8, (x >> 8) as u8, (x >> 16) as u8])
+    });
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95).encode_image(&img).unwrap();
+    out
 }

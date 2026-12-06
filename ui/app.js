@@ -162,6 +162,10 @@ async function loadPhotos() {
     S.priv = await invoke("private_status").catch(() => null);
     S.space = await invoke("space").catch(() => null);
     S.facesOn = (await invoke("faces_status").catch(() => null))?.enabled;
+    if (!S.tgLoading) {
+      S.tgLoading = true;
+      tgStatus().finally(() => { S.tgLoading = false; if (S.view.kind === "herramientas") renderView(); });
+    }
     return renderView();
   }
   if (k === "albumes" || k === "mialbum") {
@@ -1620,6 +1624,210 @@ listen("backup-done", async (e) => {
   toast(`${report.cancelled ? "Copia cancelada" : "Copia terminada"}: ${report.copied} copiadas.${extra}`, 8000);
 });
 
+// ---------- copia cifrada en Telegram (gratis; se cifra en la app antes de subir) ----------
+const ICON_CLOUD = "M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM10 17l-3.5-3.5 1.41-1.41L10 14.17l4.59-4.59L16 11l-6 6z";
+const ICON_TG = "M9.8 15.3 9.6 19c.4 0 .6-.2.8-.4l1.9-1.8 4 2.9c.7.4 1.3.2 1.5-.7l2.7-12.6c.2-1.1-.4-1.6-1.1-1.3L3.6 10.8c-1 .4-1 1-.2 1.3l4.1 1.3 9.5-6c.4-.3.9-.1.6.2z";
+function openLink(url) {
+  invoke("plugin:opener|open_url", { url }).catch(() => toast(`Abre Telegram y busca ${url.replace("https://t.me/", "@")}`, 8000));
+}
+function tgLinkButton(label, url) {
+  return el("button", { class: "btn tg-link", onclick: (e) => { e.preventDefault(); openLink(url); } }, icon(ICON_TG), label);
+}
+async function tgStatus() {
+  S.tg = await invoke("tg_status").catch(() => null);
+  return S.tg;
+}
+async function telegramFlow() {
+  const st = await tgStatus();
+  if (!st) return toast("No se pudo leer la configuración de Telegram.");
+  if (!st.configured) return telegramSetup();
+  const saved = `${st.in_cloud} foto${st.in_cloud === 1 ? "" : "s"} y vídeos (${fmtSize(st.cloud_bytes)})`;
+  const items = [
+    st.running
+      ? { icon: ICON_CLOUD, label: "La copia está en marcha", sub: "Puedes seguir usando la app", value: "nada" }
+      : { icon: ICON_CLOUD, label: "Hacer la copia ahora", sub: st.pending ? `${st.pending} nuevas por subir · ${fmtSize(st.pending_bytes)}` : "Todo está guardado", value: "subir" },
+    { icon: ICON.restore, label: "Recuperar fotos de la copia", sub: "Descarga las que no estén en este dispositivo", value: "recuperar" },
+    { icon: ICON_TG, label: st.auto ? "Copia automática: activada" : "Copia automática: desactivada", sub: st.auto ? "Sube lo nuevo al abrir la app. Toca para desactivar" : "Toca para subir lo nuevo al abrir la app", value: "auto" },
+    { icon: ICON_TG, label: `Abrir el chat de la copia`, sub: `@${st.bot_username}`, value: "abrir" },
+    { icon: ICON.lock, label: "Desconectar este dispositivo", sub: "La copia de Telegram no se borra", value: "olvidar" },
+  ];
+  const hint = `Guardado en Telegram: ${saved}. Todo va cifrado con tu contraseña.${st.offline ? ` ${st.offline} están en una unidad desconectada.` : ""}`;
+  const c = await choose("Copia en Telegram", items, hint);
+  if (c === "subir") return telegramUpload(false);
+  if (c === "recuperar") return telegramRestore();
+  if (c === "abrir") return openLink(`https://t.me/${st.bot_username}`);
+  if (c === "auto") {
+    await invoke("tg_set_auto", { auto: !st.auto });
+    toast(st.auto ? "Copia automática desactivada." : "Copia automática activada: lo nuevo se subirá al abrir la app.", 6000);
+    if (!st.auto) telegramAuto(0);
+    return refreshToolsIfOpen();
+  }
+  if (c === "olvidar") {
+    const ok = await confirmDialog("¿Desconectar Telegram de este dispositivo?",
+      [["La copia que ya está en Telegram no se borra. Podrás volver a conectarla con el mismo bot y la misma contraseña."]], "Desconectar");
+    if (!ok) return;
+    await invoke("tg_forget");
+    toast("Telegram desconectado de este dispositivo.");
+    return refreshToolsIfOpen();
+  }
+}
+function refreshToolsIfOpen() {
+  if (S.view.kind === "herramientas") safe(loadPhotos);
+}
+async function telegramSetup() {
+  // Paso 1: el bot.
+  let token = "", bot = null;
+  while (!bot) {
+    const input = el("input", { class: "input", type: "text", value: token, placeholder: "Pega aquí el código, p. ej. 123456789:AAH…", autocomplete: "off", spellcheck: "false" });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") $("c-ok").click(); });
+    const box = el("div", {},
+      el("ol", { class: "tg-steps" },
+        el("li", {}, "Abre Telegram y busca ", el("strong", {}, "@BotFather"), " (el botón de abajo lo abre)."),
+        el("li", {}, "Pulsa «Iniciar» y escribe ", el("strong", {}, "/newbot"), "."),
+        el("li", {}, "Elige un nombre (p. ej. «Mis fotos») y después un usuario que termine en «bot» (p. ej. «misfotos_deb_bot»)."),
+        el("li", {}, "BotFather te da un código largo. Cópialo y pégalo aquí.")),
+      tgLinkButton("Abrir @BotFather", "https://t.me/BotFather"), input);
+    setTimeout(() => input.focus(), 0);
+    const ok = await confirmDialog("Copia gratis en Telegram · paso 1 de 3",
+      [["Tus fotos se guardarán en un chat privado de Telegram, gratis y sin límite de espacio. La app las cifra con tu contraseña antes de subirlas: ni Telegram ni nadie puede verlas."]],
+      "Siguiente", box, false);
+    if (!ok) return;
+    token = input.value.trim();
+    if (!token) continue;
+    toast("Comprobando el código…");
+    bot = await invoke("tg_check_token", { token }).catch((e) => { toast(String(e), 8000); return null; });
+  }
+  // Paso 2: el chat.
+  let chat = null;
+  while (!chat) {
+    const ok = await confirmDialog("Paso 2 de 3 · Abre tu bot",
+      [[`Abre tu bot @${bot.username} en Telegram y pulsa «Iniciar» (o escribe /start). Después vuelve aquí.`]],
+      "Ya lo he pulsado", tgLinkButton(`Abrir @${bot.username}`, `https://t.me/${bot.username}`), false);
+    if (!ok) return;
+    chat = await invoke("tg_find_chat", { token }).catch((e) => { toast(String(e), 8000); return null; });
+    if (!chat) toast("Todavía no veo tu mensaje. Abre el bot, pulsa «Iniciar» y vuelve a probar.", 8000);
+  }
+  // Paso 3: la contraseña.
+  for (;;) {
+    const pw1 = el("input", { class: "input", type: "password", autocomplete: "new-password", placeholder: chat.has_backup ? "Tu contraseña de la copia" : "Contraseña (mínimo 8 caracteres)" });
+    const pw2 = el("input", { class: "input", type: "password", autocomplete: "new-password", placeholder: "Repite la contraseña" });
+    const understand = el("input", { type: "checkbox" });
+    const auto = el("input", { type: "checkbox" });
+    auto.checked = !isMobile();
+    setTimeout(() => pw1.focus(), 0);
+    const box = el("div", {}, pw1, chat.has_backup ? null : pw2,
+      chat.has_backup ? null : el("label", { class: "tg-check" }, understand,
+        el("span", {}, el("strong", {}, "Entiendo que si olvido la contraseña, la copia no se puede recuperar."), " Nadie puede recuperarla, tampoco App Fotos. Apúntala en un papel y guárdala.")),
+      el("label", { class: "tg-check" }, auto, el("span", {}, "Subir las fotos nuevas automáticamente al abrir la app", isMobile() ? " (usa internet: mejor con WiFi)" : "")));
+    const ok = await confirmDialog("Paso 3 de 3 · Tu contraseña",
+      chat.has_backup
+        ? [[`Conectado con ${chat.name || "tu chat"}. Ya hay una copia de App Fotos en este chat: escribe la misma contraseña que usaste la primera vez.`]]
+        : [[`Conectado con ${chat.name || "tu chat"}. Crea la contraseña que cifrará tus fotos.`], ["Si pierdes la contraseña, pierdes la copia.", "warn-text"]],
+      "Guardar", box, false);
+    if (!ok) return;
+    if (!chat.has_backup) {
+      if (pw1.value.length < 8) { toast("La contraseña debe tener al menos 8 caracteres."); continue; }
+      if (pw1.value !== pw2.value) { toast("Las contraseñas no coinciden."); continue; }
+      if (!understand.checked) { toast("Marca la casilla para confirmar que lo entiendes."); continue; }
+    }
+    toast("Preparando la copia…", 10000);
+    const done = await invoke("tg_setup", { token, chatId: chat.chat_id, chatName: chat.name || "", password: pw1.value, auto: auto.checked })
+      .then(() => true).catch((e) => { toast(String(e), 9000); return false; });
+    if (done) break;
+  }
+  const st = await tgStatus();
+  refreshToolsIfOpen();
+  if (!st || !st.pending) return toast(st && st.in_cloud ? `Conectado. La copia ya tiene ${st.in_cloud} fotos y vídeos.` : "Conectado. Cuando añadas fotos, se subirán.", 7000);
+  const go = await confirmDialog("¡Listo!",
+    [[`Hay ${st.pending} fotos y vídeos por subir (${fmtSize(st.pending_bytes)}).`],
+     ["La primera copia puede tardar horas si tienes muchas fotos. Puedes seguir usando la app; si la cierras, continúa la próxima vez donde se quedó.", "hint"]],
+    "Empezar la copia", null, false);
+  if (go) telegramUpload(false);
+}
+async function telegramUpload(quiet) {
+  const r = await invoke("tg_upload_start", { quiet }).then(() => true).catch((e) => { if (!quiet) toast(String(e), 7000); return false; });
+  if (r) {
+    S.tgQuiet = quiet;
+    if (!quiet) tgBar("Preparando la copia en Telegram…", "", 0);
+  }
+}
+async function telegramRestore() {
+  toast("Consultando la copia en Telegram…", 10000);
+  const plan = await invoke("tg_restore_plan").catch((e) => { toast(String(e), 8000); return null; });
+  if (!plan) return;
+  $("toast").hidden = true;
+  let all = false;
+  if (!plan.missing) {
+    const again = await confirmDialog("Todo está en este dispositivo",
+      [[`Las ${plan.in_cloud} fotos y vídeos de la copia ya están en este dispositivo.`], ["Si quieres, puedes descargar igualmente una copia de todas.", "hint"]],
+      "Descargar todas", null, false);
+    if (!again) return;
+    all = true;
+  }
+  const n = all ? plan.in_cloud : plan.missing;
+  const bytes = all ? plan.cloud_bytes : plan.missing_bytes;
+  let dest = null;
+  if (!isMobile()) {
+    dest = await invoke("plugin:dialog|open", { options: { directory: true, multiple: false, title: "¿Dónde guardo las fotos recuperadas?" } }).catch(() => null);
+    if (!dest) return;
+  }
+  const ok = await confirmDialog("¿Recuperar fotos?",
+    [[`Se descargarán y descifrarán ${n} fotos y vídeos (${fmtSize(bytes)}).`],
+     [`Se guardan en la carpeta «Restauradas de Telegram»${isMobile() ? " dentro de Imágenes" : ""}, ordenadas por año y mes, y después aparecen en la app. No se borra ni se sobrescribe nada.`, "hint"]],
+    "Recuperar", null, false);
+  if (!ok) return;
+  const started = await invoke("tg_restore_start", { dest, all }).then(() => true).catch((e) => { toast(String(e), 7000); return false; });
+  if (started) { S.tgQuiet = false; tgBar("Recuperando de Telegram…", "", 0); }
+}
+function tgBar(title, detail, pct) {
+  $("tgbar").hidden = false;
+  $("tg-title").textContent = title;
+  $("tg-detail").textContent = detail;
+  $("tg-fill").style.width = `${pct}%`;
+  $("tg-cancel").disabled = false;
+}
+listen("tg-progress", (e) => {
+  const [p, kind] = e.payload;
+  const verb = kind === "restore" ? "Recuperando" : "Guardando en Telegram";
+  const pct = p.bytes_total ? (100 * p.bytes_done) / p.bytes_total : p.total ? (100 * p.done) / p.total : 0;
+  tgBar(p.total ? `${verb} ${Math.min(p.done + 1, p.total)} de ${p.total}` : `${verb}…`,
+    p.current ? `${p.current} · cifrado` : "", pct);
+});
+listen("tg-done", async (e) => {
+  const d = e.payload;
+  $("tgbar").hidden = true;
+  await tgStatus();
+  refreshToolsIfOpen();
+  if (d.error) {
+    if (!d.quiet) toast(`No se pudo terminar: ${d.error}`, 9000);
+    return;
+  }
+  if (d.kind === "upload") {
+    const r = d.upload;
+    if (d.quiet && !r.uploaded && !r.failed.length) return;
+    const extra = r.failed.length ? ` ${r.failed.length} no se pudieron subir (se intentará otra vez).` : "";
+    toast(`${r.cancelled ? "Copia parada" : "Copia en Telegram al día"}: ${r.uploaded} subidas. En total, ${r.in_cloud} guardadas.${extra}`, 8000);
+  } else {
+    const r = d.restore;
+    const extra = r.failed.length ? ` ${r.failed.length} no se pudieron recuperar.` : "";
+    toast(`${r.cancelled ? "Recuperación parada" : "Recuperación terminada"}: ${r.restored} fotos.${extra}`, 8000);
+    // Que aparezcan en la app (si no hay otra tarea en marcha).
+    if (r.restored) setTimeout(() => invoke("add_folder", { path: r.folder }).then(() => setScanning(true)).catch(() => {}), 500);
+  }
+});
+$("tg-cancel").addEventListener("click", () => {
+  invoke("tg_cancel");
+  $("tg-cancel").disabled = true;
+  $("tg-title").textContent = "Parando…";
+});
+/// Copia automática: sube lo nuevo en segundo plano, sin preguntar.
+async function telegramAuto(delay = 15000) {
+  setTimeout(async () => {
+    const st = await tgStatus();
+    if (st && st.configured && st.auto && !st.running && st.pending) telegramUpload(true);
+  }, delay);
+}
+
 // ---------- pasar fotos del teléfono al ordenador (red de casa) ----------
 async function receiveFlow() {
   const dest = await invoke("plugin:dialog|open", {
@@ -2042,6 +2250,12 @@ async function saveEdit() {
 })();
 
 // ---------- herramientas ----------
+function tgCardText() {
+  const t = S.tg;
+  if (!t || !t.configured) return "Guarda tus fotos cifradas en Telegram, sin límite de espacio";
+  if (t.running) return "Copia en marcha…";
+  return t.pending ? `${t.in_cloud} guardadas · ${t.pending} por subir` : `Al día · ${t.in_cloud} fotos y vídeos guardados, cifrados`;
+}
 function renderTools(v) {
   const sp = S.space?.report;
   const card = (iconPath, title, text, onclick, extra) => el("button", { class: "tool-card", onclick },
@@ -2053,6 +2267,7 @@ function renderTools(v) {
       () => go({ kind: "revisar" })),
     card("M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z",
       "Copia de seguridad", isMobile() ? "Copia tus fotos a la tarjeta SD; solo lo nuevo" : "Copia tus fotos a un pendrive o disco; solo lo nuevo", () => safe(backupFlow)),
+    card(ICON_CLOUD, "Copia en Telegram (gratis)", tgCardText(), () => safe(telegramFlow)),
     isMobile()
       ? card("M20 18c1.1 0 2-.9 2-2V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z", "Enviar al ordenador", "Pasa las fotos al PC por el WiFi de casa", () => safe(() => sendFlow([])))
       : card("M17 1H7a2 2 0 0 0-2 2v18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3a2 2 0 0 0-2-2zm0 18H7V5h10v14zm-5-3 4-4h-3V7h-2v5H8z", "Recibir del teléfono", "Guarda aquí las fotos del móvil por el WiFi de casa", () => safe(receiveFlow)),
@@ -2543,6 +2758,7 @@ listen("scan-done", async (e) => {
   await loadPhotos();
   invoke("content_start").catch(() => {});
   invoke("faces_start").catch(() => {});
+  telegramAuto(3000);
   if (error) return toast(`No se pudo terminar: ${error}`, 8000);
   const parts = [];
   if (sum("added")) parts.push(`${sum("added")} nuevas`);
@@ -2727,4 +2943,5 @@ document.addEventListener("keydown", (e) => {
   invoke("content_start").catch(() => {});
   invoke("faces_start").catch(() => {});
   setInterval(checkLowSpace, 10 * 60 * 1000);
+  telegramAuto();
 })();

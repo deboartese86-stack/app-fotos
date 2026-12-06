@@ -2699,7 +2699,7 @@ async function takeoutFlow() {
   const extra = el("div", { class: "takeout-guide" },
     el("ol", { class: "steps" },
       step(1, "Pulsa «Abrir Google Takeout» y entra con una de tus cuentas de Google. Ya sale marcado solo «Google Fotos»."),
-      step(2, "Pulsa «Siguiente paso». Deja «Enviar enlace de descarga por correo», «Exportar una vez», tipo «.zip» y tamaño «50 GB». Pulsa «Crear exportación»."),
+      step(2, "Baja hasta el final y pulsa el botón azul para seguir. Deja «Enviar enlace de descarga por correo», «Exportar una vez», tipo «.zip» y tamaño «50 GB». Pulsa «Crear exportación»."),
       step(3, "Google te avisará por correo cuando esté lista (puede tardar unas horas o un par de días). Descarga todos los .zip al ordenador."),
       step(4, "Repite con tus otras cuentas: en Takeout, pulsa tu foto arriba a la derecha y elige la otra cuenta."),
       step(5, "Vuelve aquí y pulsa «Elegir los .zip»: la app los descomprime (una carpeta por cuenta) y añade las fotos."),

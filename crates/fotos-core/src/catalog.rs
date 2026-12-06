@@ -470,6 +470,7 @@ impl Catalog {
                     p.id IS NULL
                     OR (p.kind = 'image' AND p.thumb IS NULL)
                     OR (p.kind = 'video' AND p.date_source IN ('file', 'filename'))
+                    OR (p.kind = 'image' AND p.date_source IN ('file', 'filename'))
              FROM files f LEFT JOIN photos p ON p.id = f.photo_id WHERE f.volume_id = ?1",
         )?;
         let rows = st.query_map([volume_id], |r| {
@@ -497,7 +498,6 @@ impl Catalog {
 
     /// Devuelve el id de la foto con ese contenido, creándola si no existe, y
     /// si ya existía (`true` = es un duplicado de otra ubicación).
-    #[allow(clippy::too_many_arguments)]
     pub fn upsert_photo(
         &self,
         hash: &str,
@@ -506,6 +506,23 @@ impl Catalog {
         dims: Option<(u32, u32)>,
         thumb: Option<&str>,
         sharpness: Option<f64>,
+    ) -> Result<(i64, bool)> {
+        self.upsert_photo_ex(hash, kind, meta, dims, thumb, sharpness, false)
+    }
+
+    /// Como `upsert_photo`. `refresh`: se ha vuelto a leer un archivo ya
+    /// catalogado con una versión que fecha mejor, así que su fecha nueva
+    /// sustituye a la anterior (salvo la de Google Takeout, que viene de otra copia).
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_photo_ex(
+        &self,
+        hash: &str,
+        kind: MediaKind,
+        meta: &PhotoMeta,
+        dims: Option<(u32, u32)>,
+        thumb: Option<&str>,
+        sharpness: Option<f64>,
+        refresh: bool,
     ) -> Result<(i64, bool)> {
         if let Some(id) = self
             .conn
@@ -522,13 +539,17 @@ impl Catalog {
             }
             // Otra copia (o una versión nueva de la app) sabe más de la foto:
             // mejor fecha o lugar. La fecha corregida por el usuario no se toca.
-            let (src, has_gps): (String, bool) = self.conn.query_row(
-                "SELECT date_source, lat IS NOT NULL FROM photos WHERE id = ?1",
+            let (src, old, has_gps): (String, Option<String>, bool) = self.conn.query_row(
+                "SELECT date_source, taken_at, lat IS NOT NULL FROM photos WHERE id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
             if let (Some(t), Some(ds)) = (&meta.taken_at, meta.date_source) {
-                if DateSource::rank(ds.as_str()) > DateSource::rank(&src) {
+                let better = DateSource::rank(ds.as_str()) > DateSource::rank(&src);
+                let reread = refresh
+                    && old.as_deref() != Some(t.as_str())
+                    && (src != "google" || ds.as_str() == "exif");
+                if better || reread {
                     self.conn.execute(
                         "UPDATE photos SET taken_at = ?2, date_source = ?3 WHERE id = ?1",
                         params![id, t, ds.as_str()],
@@ -1770,6 +1791,42 @@ impl Catalog {
     }
 }
 
+/// Una sola vez: corrige la fecha de los vídeos ya catalogados que salían
+/// corridos unas horas (zona horaria) o sin fecha, usando su nombre. No hace
+/// falta volver a leer los vídeos. La fecha corregida por el usuario no se toca.
+fn redate_videos(conn: &Connection) -> Result<()> {
+    let done: Option<String> = conn
+        .query_row("SELECT v FROM meta WHERE k = 'redate_videos'", [], |r| r.get(0))
+        .optional()?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let rows: Vec<(i64, String, Option<String>, String)> = {
+        let mut st = conn.prepare(
+            "SELECT p.id, p.date_source, p.taken_at,
+                    (SELECT f.rel_path FROM files f WHERE f.photo_id = p.id ORDER BY f.id LIMIT 1)
+             FROM photos p WHERE p.kind = 'video'",
+        )?;
+        let it = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<String>>(3)?.unwrap_or_default())))?;
+        it.collect::<std::result::Result<_, _>>()?
+    };
+    for (id, src, taken, rel) in rows {
+        let name = rel.rsplit('/').next().unwrap_or("");
+        let new = match (src.as_str(), &taken) {
+            ("video", Some(t)) => Some((crate::metadata::fix_video_time(t, name), "video")),
+            ("file" | "filename", _) => crate::metadata::date_from_filename(name).map(|d| (d, "filename")),
+            _ => None,
+        };
+        if let Some((d, s)) = new {
+            if taken.as_deref() != Some(d.as_str()) {
+                conn.execute("UPDATE photos SET taken_at = ?2, date_source = ?3 WHERE id = ?1", params![id, d, s])?;
+            }
+        }
+    }
+    conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('redate_videos', '1')", [])?;
+    Ok(())
+}
+
 /// Añade columnas nuevas a catálogos creados con versiones anteriores.
 fn migrate(conn: &Connection) -> Result<()> {
     let cols: Vec<String> = {
@@ -1807,5 +1864,6 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !has_ver {
         conn.execute_batch("ALTER TABLE files ADD COLUMN meta_ver INTEGER NOT NULL DEFAULT 0")?;
     }
+    redate_videos(conn)?;
     Ok(())
 }

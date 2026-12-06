@@ -30,7 +30,7 @@ const MAX_IMAGE_IN_MEMORY: u64 = 400 * 1024 * 1024;
 /// Versión de la lectura de metadatos y miniaturas. Al subirla, los archivos
 /// que quedaron sin vista previa o con fecha aproximada se vuelven a leer una
 /// vez (p. ej. HEIC y vídeos, que antes no se leían bien).
-pub const META_VER: i64 = 2;
+pub const META_VER: i64 = 3;
 
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
@@ -226,6 +226,8 @@ fn process_file(
     }
 
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // Archivo ya conocido que se vuelve a leer: su fecha nueva sustituye a la anterior.
+    let refresh = existing.is_some();
     let limit = if kind == MediaKind::Image { MAX_IMAGE_IN_MEMORY } else { MAX_IN_MEMORY };
     match read_and_hash(path, md.len(), limit) {
         Ok((hash, bytes)) => {
@@ -236,7 +238,7 @@ fn process_file(
             if kind == MediaKind::Video {
                 if let Some(v) = crate::video::read(path) {
                     if let Some(t) = v.taken_at {
-                        meta.taken_at = Some(t);
+                        meta.taken_at = Some(metadata::fix_video_time(&t, &name));
                         meta.date_source = Some(metadata::DateSource::Video);
                     }
                     if meta.lat.is_none() && v.lat.is_some() {
@@ -280,7 +282,7 @@ fn process_file(
                 }
             }
             let (photo_id, dup) =
-                catalog.upsert_photo(&hash, kind, &meta, dims, thumb.as_deref(), sharp)?;
+                catalog.upsert_photo_ex(&hash, kind, &meta, dims, thumb.as_deref(), sharp, refresh)?;
             if dup && existing.as_ref().and_then(|f| f.photo_id) != Some(photo_id) {
                 report.duplicates += 1;
             } else if existing.is_some() {

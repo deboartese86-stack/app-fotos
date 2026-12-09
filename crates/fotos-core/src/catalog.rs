@@ -490,6 +490,62 @@ impl Catalog {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Carpetas (rutas relativas) donde llegaron los últimos archivos de la
+    /// unidad, la más reciente primero.
+    pub fn recent_dirs(&self, volume_id: i64, limit: usize) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(
+            "SELECT rel_path FROM files WHERE volume_id = ?1 AND status = 'ok' ORDER BY id DESC LIMIT 500",
+        )?;
+        let mut out: Vec<String> = Vec::new();
+        for rel in st.query_map([volume_id], |r| r.get::<_, String>(0))? {
+            let rel = rel?;
+            let dir = rel.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+            if !out.contains(&dir) {
+                out.push(dir);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Como `files_of_volume`, pero sin mirar las fotos (más rápido): para la
+    /// búsqueda automática, que solo necesita saber qué archivos ya conoce.
+    pub fn files_of_volume_light(&self, volume_id: i64) -> Result<std::collections::HashMap<String, FileRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT rel_path, id, size, mtime_ns, status, photo_id, meta_ver FROM files WHERE volume_id = ?1",
+        )?;
+        let rows = st.query_map([volume_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                FileRow {
+                    id: r.get(1)?,
+                    size: r.get(2)?,
+                    mtime_ns: r.get(3)?,
+                    status: r.get(4)?,
+                    photo_id: r.get(5)?,
+                    meta_ver: r.get(6)?,
+                    improvable: false,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Marca como desaparecidos estos archivos (la búsqueda automática ya sabe
+    /// cuáles faltan sin tener que tocar todos los demás).
+    pub fn mark_missing_ids(&self, ids: &[i64]) -> Result<usize> {
+        let mut n = 0;
+        let mut st = self.conn.prepare(
+            "UPDATE files SET status = 'missing' WHERE id = ?1 AND status NOT IN ('missing', 'trashed')",
+        )?;
+        for id in ids {
+            n += st.execute([id])?;
+        }
+        Ok(n)
+    }
+
     pub fn touch_file(&self, id: i64, gen: i64) -> Result<()> {
         self.conn
             .execute("UPDATE files SET scan_gen = ?2 WHERE id = ?1", params![id, gen])?;

@@ -3417,7 +3417,7 @@ listen("scan-done", async (e) => {
 let lastAutoScan = 0;
 async function autoScan(force = false) {
   const now = Date.now();
-  if (!force && now - lastAutoScan < 15 * 1000) return;  // como mucho una vez cada 15 s
+  if (!force && now - lastAutoScan < 10 * 1000) return;  // como mucho una vez cada 10 s
   if (!$("scanbar").hidden) return;  // ya hay un escaneo a la vista
   lastAutoScan = now;
   await invoke("auto_scan").catch(() => {});
@@ -3584,7 +3584,14 @@ document.addEventListener("keydown", (e) => {
   // Se programa lo primero, para que nada de lo que viene después lo impida.
   setTimeout(() => autoScan(true), 1500);
   setInterval(() => autoScan(), (isMobile() ? 3 : 10) * 60 * 1000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => autoScan(), 600); });
+  // Al volver a la app (p. ej. después de hacer fotos con la cámara) se
+  // busca siempre, aunque la última búsqueda fuera hace pocos segundos.
+  let hiddenAt = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    const away = hiddenAt && Date.now() - hiddenAt > 3000;
+    setTimeout(() => autoScan(away), 300);
+  });
   window.addEventListener("focus", () => autoScan());
   await safe(loadOverview);
   await safe(loadPhotos);

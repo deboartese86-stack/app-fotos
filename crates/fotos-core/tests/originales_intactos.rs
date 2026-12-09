@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use fotos_core::catalog::Catalog;
-use fotos_core::scanner::{scan, scan_quick, ScanOptions};
+use fotos_core::scanner::{hot_dirs, scan, scan_dirs, scan_quick, ScanOptions};
 use fotos_core::volume::{FakeVolumes, VolumeResolver};
 
 // ---------- fotos de ejemplo ----------
@@ -471,6 +471,46 @@ fn busqueda_automatica_encuentra_fotos_nuevas_sin_duplicar() {
     // Los originales que ya estaban siguen intactos.
     let after = fingerprint(&dir);
     for (k, v) in before.iter().filter(|(k, v)| v.hash != "dir" && !k.to_string_lossy().contains("sin fecha")) {
+        let a = after.get(k).unwrap();
+        assert!(a.size == v.size && a.mtime == v.mtime && a.hash == v.hash, "{}", k.display());
+    }
+}
+
+#[test]
+fn fotos_recientes_primero_y_sin_duplicar() {
+    let e = env();
+    let dir = e.base.join("C/Fotos");
+    sample_photos(&dir);
+    // Carpetas ocultas con «fotos» (miniaturas de otra app): no se miran.
+    write(&dir.join(".thumbnails/basura.jpg"), &jpeg(20, 20, 3, None, None));
+    let vols = FakeVolumes::new();
+    vols.connect("NTFS-1", "Windows", &e.base.join("C"), false);
+    scan(&e.catalog, &vols, &dir, &e.opts, &no_cancel(), |_| {}).unwrap();
+    let n = e.catalog.timeline(None).unwrap().len();
+    assert!(!e.catalog.timeline(None).unwrap().iter().any(|p| p.name == "basura.jpg"));
+    let before = fingerprint(&dir);
+
+    // La carpeta de la cámara está entre las que se miran primero.
+    let hot = hot_dirs(&e.catalog, &vols, &dir);
+    assert!(hot.contains(&dir.join("DCIM/Camera")), "{hot:?}");
+
+    // Foto nueva en la cámara: la encuentra mirando solo esa carpeta.
+    write(&dir.join("DCIM/Camera/recien.jpg"), &jpeg(20, 20, 11, Some("2026:02:01 09:00:00"), None));
+    // (En Windows, lo que se acaba de escribir espera un segundo.)
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let r = scan_dirs(&e.catalog, &vols, &hot, &e.opts, &no_cancel(), |_| {}).unwrap();
+    assert_eq!(r.added, 1, "{r:?}");
+    assert_eq!(e.catalog.timeline(None).unwrap().len(), n + 1);
+    // Otra vez, y luego la búsqueda completa: no se cuenta dos veces ni falta nada.
+    let r = scan_dirs(&e.catalog, &vols, &hot, &e.opts, &no_cancel(), |_| {}).unwrap();
+    assert_eq!((r.added, r.updated, r.duplicates), (0, 0, 0), "{r:?}");
+    let r = scan_quick(&e.catalog, &vols, &dir, &e.opts, &no_cancel(), |_| {}).unwrap();
+    assert_eq!((r.added, r.missing, r.duplicates), (0, 0, 0), "{r:?}");
+    assert_eq!(e.catalog.timeline(None).unwrap().len(), n + 1);
+
+    // Las que había siguen intactas.
+    let after = fingerprint(&dir);
+    for (k, v) in before.iter().filter(|(_, v)| v.hash != "dir") {
         let a = after.get(k).unwrap();
         assert!(a.size == v.size && a.mtime == v.mtime && a.hash == v.hash, "{}", k.display());
     }

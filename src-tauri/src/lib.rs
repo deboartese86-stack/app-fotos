@@ -9,6 +9,8 @@ use fotos_core::paths;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod watch;
+
 struct AppState {
     data_dir: PathBuf,
     catalog: Mutex<Catalog>,
@@ -32,6 +34,12 @@ struct AppState {
     /// Copia en MEGA (subida o restauración) en marcha, y su cancelación.
     mega_running: Arc<AtomicBool>,
     mega_cancel: Arc<AtomicBool>,
+    /// Se pidió buscar fotos nuevas mientras había otro escaneo: se repite al acabar.
+    auto_again: Arc<AtomicBool>,
+    /// Carpetas donde el sistema avisó de archivos nuevos durante otro escaneo.
+    pending_dirs: Arc<Mutex<Vec<PathBuf>>>,
+    /// Aviso del sistema cuando aparece un archivo en las carpetas añadidas.
+    watch: watch::Watch,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -290,6 +298,9 @@ struct ScanDone {
     error: Option<String>,
     /// Búsqueda automática: la interfaz solo avisa si hay fotos nuevas.
     quiet: bool,
+    /// Primera parte de la búsqueda automática (carpetas de la cámara y las
+    /// recientes): la interfaz ya enseña las fotos, pero el resto sigue.
+    partial: bool,
 }
 
 fn start_scan(app: AppHandle, state: &AppState, folders: Vec<PathBuf>, quiet: bool) -> CmdResult<()> {
@@ -318,11 +329,25 @@ fn start_scan(app: AppHandle, state: &AppState, folders: Vec<PathBuf>, quiet: bo
     let quiet_flag = state.quiet_scan.clone();
     let cancel = state.cancel.clone();
     std::thread::spawn(move || {
-        let mut done = ScanDone { reports: vec![], error: None, quiet };
+        let mut done = ScanDone { reports: vec![], error: None, quiet, partial: false };
         // Conexión propia para no bloquear la interfaz durante el escaneo.
         match Catalog::open(&paths::catalog_path(&data_dir)) {
             Ok(cat) => {
                 let opts = ScanOptions { thumbs_dir: paths::thumbs_dir(&data_dir) };
+                // Búsqueda automática: primero las carpetas donde suelen llegar
+                // las fotos nuevas (cámara, capturas, WhatsApp, las últimas
+                // usadas). Se enseñan ya, sin esperar a recorrer todo el disco.
+                if quiet {
+                    let mut hot: Vec<PathBuf> = Vec::new();
+                    for f in &folders {
+                        hot.extend(fotos_core::scanner::hot_dirs(&cat, volumes.as_ref(), f));
+                    }
+                    if let Ok(rep) = fotos_core::scanner::scan_dirs(&cat, volumes.as_ref(), &hot, &opts, &cancel, |_| {}) {
+                        if rep.added + rep.updated + rep.duplicates > 0 {
+                            let _ = app.emit("scan-done", ScanDone { reports: vec![rep], error: None, quiet, partial: true });
+                        }
+                    }
+                }
                 for folder in folders {
                     // El progreso se manda a la pantalla como mucho ~8 veces por
                     // segundo: mandarlo por cada archivo frenaba mucho la app.
@@ -360,8 +385,63 @@ fn start_scan(app: AppHandle, state: &AppState, folders: Vec<PathBuf>, quiet: bo
         quiet_flag.store(false, Ordering::SeqCst);
         scanning.store(false, Ordering::SeqCst);
         let _ = app.emit("scan-done", done);
+        after_scan(&app);
     });
     Ok(())
+}
+
+/// Al acabar un escaneo: lo que se pidió mientras tanto, y volver a mirar qué
+/// carpetas vigilar (pueden haberse añadido o conectado otras).
+fn after_scan(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let dirs = std::mem::take(&mut *st.pending_dirs.lock().unwrap());
+    if !dirs.is_empty() {
+        start_dirs_scan(app.clone(), &st, dirs);
+        return;
+    }
+    if st.auto_again.swap(false, Ordering::SeqCst) {
+        let _ = auto_scan_impl(app.clone(), &st);
+        return;
+    }
+    watch::refresh(app);
+}
+
+/// Añade, sin molestar, los archivos nuevos de estas carpetas (el sistema
+/// avisó de que han aparecido). Si hay otro escaneo, se hace al acabar.
+fn start_dirs_scan(app: AppHandle, state: &AppState, dirs: Vec<PathBuf>) {
+    if state.scanning.swap(true, Ordering::SeqCst) {
+        let mut p = state.pending_dirs.lock().unwrap();
+        for d in dirs {
+            if !p.contains(&d) {
+                p.push(d);
+            }
+        }
+        return;
+    }
+    state.quiet_scan.store(true, Ordering::SeqCst);
+    state.cancel.store(false, Ordering::SeqCst);
+    let data_dir = state.data_dir.clone();
+    let volumes = state.volumes.clone();
+    let scanning = state.scanning.clone();
+    let quiet_flag = state.quiet_scan.clone();
+    let cancel = state.cancel.clone();
+    std::thread::spawn(move || {
+        let mut done = ScanDone { reports: vec![], error: None, quiet: true, partial: false };
+        match Catalog::open(&paths::catalog_path(&data_dir)) {
+            Ok(cat) => {
+                let opts = ScanOptions { thumbs_dir: paths::thumbs_dir(&data_dir) };
+                match fotos_core::scanner::scan_dirs(&cat, volumes.as_ref(), &dirs, &opts, &cancel, |_| {}) {
+                    Ok(rep) => done.reports.push(rep),
+                    Err(e) => done.error = Some(e.to_string()),
+                }
+            }
+            Err(e) => done.error = Some(e.to_string()),
+        }
+        quiet_flag.store(false, Ordering::SeqCst);
+        scanning.store(false, Ordering::SeqCst);
+        let _ = app.emit("scan-done", done);
+        after_scan(&app);
+    });
 }
 
 /// Añade una carpeta o unidad completa y la escanea.
@@ -396,9 +476,25 @@ fn rescan_volume(app: AppHandle, state: State<AppState>, volume_id: i64) -> CmdR
 /// unidades conectadas. Solo lee lo que cambió: lo demás se salta.
 #[tauri::command]
 fn auto_scan(app: AppHandle, state: State<AppState>) -> CmdResult<bool> {
+    auto_scan_impl(app, &state)
+}
+
+fn auto_scan_impl(app: AppHandle, state: &AppState) -> CmdResult<bool> {
     if state.scanning.load(Ordering::SeqCst) {
+        // No se pierde: se hace en cuanto acabe el escaneo de ahora.
+        state.auto_again.store(true, Ordering::SeqCst);
         return Ok(false);
     }
+    let tops = source_tops(state)?;
+    if tops.is_empty() {
+        return Ok(false);
+    }
+    start_scan(app, state, tops, true)?;
+    Ok(true)
+}
+
+/// Carpetas añadidas de las unidades conectadas (sin las que están dentro de otra).
+fn source_tops(state: &AppState) -> CmdResult<Vec<PathBuf>> {
     let folders = {
         let cat = state.catalog.lock().unwrap();
         let mut v = Vec::new();
@@ -416,11 +512,7 @@ fn auto_scan(app: AppHandle, state: State<AppState>) -> CmdResult<bool> {
         .filter(|f| !folders.iter().any(|o| o != *f && f.starts_with(o)))
         .cloned()
         .collect();
-    if tops.is_empty() {
-        return Ok(false);
-    }
-    start_scan(app, &state, tops, true)?;
-    Ok(true)
+    Ok(tops)
 }
 
 #[tauri::command]
@@ -1912,6 +2004,15 @@ pub fn run() {
                 tg_cancel: Arc::new(AtomicBool::new(false)),
                 mega_running: Arc::new(AtomicBool::new(false)),
                 mega_cancel: Arc::new(AtomicBool::new(false)),
+                auto_again: Arc::new(AtomicBool::new(false)),
+                pending_dirs: Arc::new(Mutex::new(Vec::new())),
+                watch: watch::Watch::default(),
+            });
+            // Vigilar las carpetas añadidas: una foto nueva sale en segundos.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                watch::refresh(&handle);
             });
             Ok(())
         })

@@ -387,12 +387,12 @@ function renderView() {
     v.append(el("div", { class: "section-head wrap" },
       el("button", { class: "btn ghost", onclick: () => go({ kind: "personas" }) }, "← Personas"),
       faceImg(per, "person-head"),
-      el("h1", {}, per.name || "Sin nombre"),
+      el("h1", {}, personName(per)),
       el("button", { class: `btn${S.selectMode || S.selected.size ? "" : " primary"}`, id: "person-select",
         onclick: () => { S.selectMode = !(S.selectMode || S.selected.size); if (!S.selectMode) S.selected.clear(); updateSelection(); } },
         S.selectMode || S.selected.size ? "Terminar" : "Seleccionar fotos"),
       el("button", { class: "btn small", onclick: () => safe(() => namePerson(per)) }, per.name ? "Cambiar nombre" : "Ponerle nombre"),
-      el("button", { class: "btn small", onclick: () => safe(() => mergePerson(per)) }, "Es la misma persona que…"),
+      el("button", { class: "btn small", onclick: () => safe(() => mergePerson(per)) }, per.kind ? "Es el mismo animal que…" : "Es la misma persona que…"),
       el("button", { class: "btn small ghost", onclick: () => safe(() => hidePerson(per)) }, per.hidden ? "Mostrar" : "Ocultar")),
       el("p", { class: "hint" }, "¿Hay fotos que no son de esta persona? Pulsa «Seleccionar fotos», toca esas fotos y luego «Mover a otra persona». También puedes mantener el dedo pulsado sobre una foto para empezar a seleccionar."));
   }
@@ -2411,6 +2411,18 @@ listen("send-done", (e) => {
 // ---------- álbumes propios (solo referencias: las fotos no se copian) ----------
 // ---------- personas (caras) ----------
 const ICON_PERSON = "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z";
+const ICON_PAW = "M4.5 9.5a2 2.5 0 1 0 4 0 2 2.5 0 1 0-4 0zm4-4a2 2.5 0 1 0 4 0 2 2.5 0 1 0-4 0zm3 0a2 2.5 0 1 0 4 0 2 2.5 0 1 0-4 0zm4 4a2 2.5 0 1 0 4 0 2 2.5 0 1 0-4 0zM12 11c-2.5 0-6 3.5-6 6.5 0 1.5 1 2.5 2.5 2.5 1.3 0 2.2-.7 3.5-.7s2.2.7 3.5.7c1.5 0 2.5-1 2.5-2.5 0-3-3.5-6.5-6-6.5z";
+// Nombre para mostrar: el que tenga o, si no tiene, qué es.
+function personName(p) {
+  return p.name || (p.kind === 1 ? "Gato sin nombre" : p.kind === 2 ? "Perro sin nombre" : "Sin nombre");
+}
+function personIcon(p) { return p.kind ? ICON_PAW : ICON_PERSON; }
+// Opciones para crear a quién pasar fotos: persona, gato o perro.
+const NEW_WHO = [
+  { icon: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z", label: "Persona nueva…", value: "__new" },
+  { icon: ICON_PAW, label: "Gato nuevo…", value: "__new1" },
+  { icon: ICON_PAW, label: "Perro nuevo…", value: "__new2" },
+];
 function renderPersons(v) {
   const F = S.faces || {};
   v.append(el("div", { class: "section-head" }, el("h1", {}, "Personas"),
@@ -2419,13 +2431,14 @@ function renderPersons(v) {
     return v.append(el("div", { class: "empty" }, bigIcon(ICON_PERSON),
       el("h2", {}, "Agrupar fotos por caras"),
       el("p", {}, `La app busca las caras de tus fotos y junta las de la misma persona, para que puedas ponerles nombre y ver todas sus fotos. Se hace en tu ${isMobile() ? "teléfono" : "ordenador"}, sin internet: nada sale de aquí.`),
+      el("p", {}, "También encuentra a tus gatos y perros, y junta las fotos de cada uno."),
       el("p", {}, "Las fotos no se mueven ni se copian. Puedes desactivarlo cuando quieras."),
       el("button", { class: "btn primary", onclick: () => safe(enableFaces) }, "Activar")));
   }
   const busy = F.running;
   const left = F.total - F.done;
   if (F.running && F.total) {
-    v.append(el("p", { class: "hint" }, `Buscando caras… Llevo ${F.done.toLocaleString(LOCALE)} de ${F.total.toLocaleString(LOCALE)} fotos. Puedes seguir usando la app; las personas irán apareciendo.`));
+    v.append(el("p", { class: "hint" }, `Buscando caras, gatos y perros… Llevo ${F.done.toLocaleString(LOCALE)} de ${F.total.toLocaleString(LOCALE)} fotos. Puedes seguir usando la app; irán apareciendo.`));
   } else if (F.error) {
     v.append(el("div", { class: "hint warn" },
       el("p", {}, el("b", {}, "La búsqueda de caras se ha parado por un problema.")),
@@ -2438,20 +2451,26 @@ function renderPersons(v) {
       el("button", { class: "btn primary small", onclick: () => safe(restartFaces) }, "Seguir buscando")));
   }
   const P = S.persons || [];
-  const shown = P.filter((p) => !p.hidden);
+  const shown = P.filter((p) => !p.hidden && !p.kind);
+  const pets = P.filter((p) => !p.hidden && p.kind);
   const hidden = P.filter((p) => p.hidden);
-  if (!shown.length && !hidden.length) {
+  if (!shown.length && !pets.length && !hidden.length) {
     return v.append(el("p", { class: "muted", style: "margin-top:24px" }, busy
       ? "Aún no he encontrado a nadie que salga en varias fotos."
       : "No he encontrado a nadie que salga en más de una foto."));
   }
   const personCard = (p) => el("button", { class: "card person-card", onclick: () => go({ kind: "persona", id: p.id }) },
     el("div", { class: "cover round" }, faceImg(p)),
-    el("div", { class: "card-title" }, p.name || "Sin nombre"),
-    el("div", { class: "card-sub" }, `${p.photo_ids.length} foto${p.photo_ids.length === 1 ? "" : "s"}`));
+    el("div", { class: "card-title" }, p.name || (p.kind === 1 ? "Gato" : p.kind === 2 ? "Perro" : "Sin nombre")),
+    el("div", { class: "card-sub" }, `${p.kind && p.name ? (p.kind === 1 ? "Gato · " : "Perro · ") : ""}${p.photo_ids.length} foto${p.photo_ids.length === 1 ? "" : "s"}`));
   if (shown.length) {
     v.append(el("p", { class: "muted" }, "Toca una cara para ver sus fotos y ponerle nombre. Si una persona sale repetida, ábrela y pulsa «Es la misma persona que…»."),
       el("div", { class: "cards persons" }, shown.map(personCard)));
+  }
+  if (pets.length) {
+    v.append(el("h2", { class: "persons-sub" }, "Gatos y perros"),
+      el("p", { class: "muted" }, "Toca uno para ver sus fotos y ponerle nombre. Si sale repetido, ábrelo y pulsa «Es el mismo animal que…»."),
+      el("div", { class: "cards persons" }, pets.map(personCard)));
   }
   if (hidden.length) {
     // Plegadas: solo se ven si el usuario pulsa «Ocultas».
@@ -2469,19 +2488,26 @@ function renderPersons(v) {
     v.append(head, list);
   }
 }
-async function newPerson() {
-  const name = await promptDialog("Persona nueva", "", "Escribe su nombre, por ejemplo «Mamá» o «Lucía».");
+async function newPerson(kind = 0) {
+  const name = kind
+    ? await promptDialog(kind === 1 ? "Gato nuevo" : "Perro nuevo", "", "Escribe su nombre, por ejemplo «Luna» o «Toby».")
+    : await promptDialog("Persona nueva", "", "Escribe su nombre, por ejemplo «Mamá» o «Lucía».");
   if (!name || !name.trim()) return null;
-  return invoke("person_create", { name });
+  return invoke("person_create", { name, kind });
+}
+// Valor elegido en una lista con NEW_WHO → id de la persona (creándola si es nueva).
+async function pickedPerson(pick) {
+  if (typeof pick === "string" && pick.startsWith("__new")) return newPerson(Number(pick.slice(5)) || 0);
+  return pick;
 }
 async function photosToPerson(ids) {
   const P = await invoke("persons").catch(() => []);
   const pick = await choose("¿Quién sale en estas fotos?", [
-    { icon: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z", label: "Persona nueva…", value: "__new" },
-    ...P.map((x) => ({ icon: ICON_PERSON, img: x.cover, imgAlt: x.cover_thumb, label: x.name || "Sin nombre", sub: `${x.photo_ids.length} fotos`, value: x.id })),
+    ...NEW_WHO,
+    ...P.map((x) => ({ icon: personIcon(x), img: x.cover, imgAlt: x.cover_thumb, label: personName(x), sub: `${x.photo_ids.length} fotos`, value: x.id })),
   ]);
   if (pick == null) return;
-  const to = pick === "__new" ? await newPerson() : pick;
+  const to = await pickedPerson(pick);
   if (to == null) return;
   await invoke("person_add_photos", { to, from: null, photoIds: ids });
   clearSelection();
@@ -2512,7 +2538,8 @@ async function disableFaces() {
   await loadPhotos();
 }
 async function namePerson(per) {
-  const name = await promptDialog(per.name ? "Cambiar nombre" : "¿Quién es?", per.name || "", "Escribe su nombre, por ejemplo «Mamá» o «Lucía».");
+  const name = await promptDialog(per.name ? "Cambiar nombre" : "¿Quién es?", per.name || "",
+    per.kind ? "Escribe su nombre, por ejemplo «Luna» o «Toby»." : "Escribe su nombre, por ejemplo «Mamá» o «Lucía».");
   if (name === null) return;
   await invoke("person_rename", { id: per.id, name });
   await loadPhotos();
@@ -2523,11 +2550,12 @@ async function hidePerson(per) {
   await loadPhotos();
 }
 async function mergePerson(per) {
-  const others = (S.persons || []).filter((p) => p.id !== per.id);
-  if (!others.length) return toast("No hay otras personas con las que juntarla.");
-  const pick = await choose("¿Con quién es la misma persona?", others.map((p) => ({
-    icon: ICON_PERSON, img: p.cover, imgAlt: p.cover_thumb, label: p.name || "Sin nombre", sub: `${p.photo_ids.length} fotos`, value: p.id,
-  })), "Se juntarán sus fotos en una sola persona.");
+  // Personas con personas; gatos y perros entre ellos.
+  const others = (S.persons || []).filter((p) => p.id !== per.id && !p.kind === !per.kind);
+  if (!others.length) return toast(per.kind ? "No hay otros animales con los que juntarlo." : "No hay otras personas con las que juntarla.");
+  const pick = await choose(per.kind ? "¿Con cuál es el mismo animal?" : "¿Con quién es la misma persona?", others.map((p) => ({
+    icon: personIcon(p), img: p.cover, imgAlt: p.cover_thumb, label: personName(p), sub: `${p.photo_ids.length} fotos`, value: p.id,
+  })), per.kind ? "Se juntarán sus fotos en uno solo." : "Se juntarán sus fotos en una sola persona.");
   if (pick == null) return;
   // Se queda el nombre que haya; si los dos tienen, el de la persona que estás viendo.
   const into = per.name || !others.find((p) => p.id === pick)?.name ? per.id : pick;
@@ -2601,8 +2629,8 @@ async function selectionAlbum() {
     const others = (S.persons || []).filter((x) => x.id !== S.view.id);
     const pick = await choose(ids.length === 1 ? "¿De quién es esta foto?" : "¿De quién son estas fotos?", [
       { icon: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z", label: "No es esta persona", sub: "Solo se quitan de aquí", value: "__none" },
-      { icon: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z", label: "Persona nueva…", value: "__new" },
-      ...others.map((x) => ({ icon: ICON_PERSON, img: x.cover, imgAlt: x.cover_thumb, label: x.name || "Sin nombre", sub: `${x.photo_ids.length} fotos`, value: x.id })),
+      ...NEW_WHO,
+      ...others.map((x) => ({ icon: personIcon(x), img: x.cover, imgAlt: x.cover_thumb, label: personName(x), sub: `${x.photo_ids.length} fotos`, value: x.id })),
     ]);
     if (pick == null) return;
     if (pick === "__none") {
@@ -2611,12 +2639,12 @@ async function selectionAlbum() {
       await loadPhotos();
       return toast("Listo. Esas fotos ya no salen en esta persona. Las fotos no se han tocado.");
     }
-    const to = pick === "__new" ? await newPerson() : pick;
+    const to = await pickedPerson(pick);
     if (to == null) return;
     await invoke("person_add_photos", { to, from: S.view.id, photoIds: ids });
     clearSelection();
     await loadPhotos();
-    const who = pick === "__new" ? "la persona nueva" : (others.find((x) => x.id === pick)?.name || "esa persona");
+    const who = String(pick).startsWith("__new") ? (pick === "__new" ? "la persona nueva" : "su nuevo grupo") : (others.find((x) => x.id === pick)?.name || "esa persona");
     return toast(`Listo. Pasadas a ${who}. Las fotos no se han tocado.`);
   }
   if (S.view.kind === "mialbum") {

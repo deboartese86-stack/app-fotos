@@ -546,3 +546,4 @@ body.mobile .person-move { bottom: calc(76px + env(safe-area-inset-bottom, 0px))
 .takeout-guide .row-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .takeout-guide .row-btns .btn { display: inline-flex; align-items: center; gap: 6px; }
 .takeout-guide .row-btns svg { width: 18px; height: 18px; }
+h2.persons-sub { margin: 28px 0 4px; font-size: 1.15rem; }

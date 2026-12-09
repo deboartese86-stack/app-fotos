@@ -1672,6 +1672,8 @@ fn faces_start(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
             let faces_dir = paths::faces_dir(&data_dir);
             std::fs::create_dir_all(&faces_dir).map_err(|e| format!("No se pudo crear la carpeta de caras: {e}"))?;
             let mut engine: Option<fotos_core::faces::FaceEngine> = None;
+            // Gatos y perros: si su modelo no carga, las caras siguen igual.
+            let mut pet_engine: Option<Option<fotos_core::pets::PetEngine>> = None;
             loop {
                 // Mientras se añaden fotos, se espera (el escaneo va primero).
                 while busy.load(Ordering::SeqCst) {
@@ -1680,7 +1682,7 @@ fn faces_start(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
                 if !faces_enabled(&cat) {
                     break;
                 }
-                let batch = cat.photos_without_faces(8).map_err(err)?;
+                let batch = cat.photos_to_look(8).map_err(err)?;
                 if batch.is_empty() {
                     break;
                 }
@@ -1690,27 +1692,46 @@ fn faces_start(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
                         .map_err(|e| format!("Este teléfono no ha podido preparar el reconocimiento de caras ({e})."))?;
                     engine = Some(e);
                 }
+                if pet_engine.is_none() && batch.iter().any(|b| b.4) {
+                    pet_engine = Some(guarded(fotos_core::pets::PetEngine::new).and_then(|r| r.ok()));
+                }
                 let e = engine.as_ref().unwrap();
+                let pe = pet_engine.as_ref().and_then(|p| p.as_ref());
                 // Se recarga en cada tanda por si mientras tanto se juntaron personas.
                 let mut clusters = fotos_core::faces::Clusterer::load(&cat).map_err(err)?;
+                let mut pet_clusters = fotos_core::faces::Clusterer::load_pets(&cat).map_err(err)?;
                 {
                     let _turn = heavy_turn();
-                    for (id, path, thumb) in batch {
+                    for (id, path, thumb, need_faces, need_pets) in batch {
                         // Una foto dañada o rara no debe parar la búsqueda: se salta
                         // (queda mirada, sin caras) y se sigue con la siguiente.
-                        let faces = guarded(|| {
-                            let img = path
-                                .as_deref()
+                        let img = guarded(|| {
+                            path.as_deref()
                                 .and_then(|p| fotos_core::faces::open_for_faces(std::path::Path::new(p)))
-                                .or_else(|| image::open(&thumb).ok());
-                            img.and_then(|i| e.faces(&i).ok()).unwrap_or_default()
+                                .or_else(|| image::open(&thumb).ok())
                         })
-                        .unwrap_or_default();
-                        let rows: Vec<_> = faces.iter().map(|f| (f.bbox, f.score, f.embedding.clone())).collect();
-                        let ids = cat.add_faces(id, &rows).map_err(err)?;
-                        for (fid, f) in ids.into_iter().zip(&faces) {
-                            let _ = f.crop.save_with_format(faces_dir.join(format!("{fid}.jpg")), image::ImageFormat::Jpeg);
-                            clusters.assign(&cat, fid, &f.embedding).map_err(err)?;
+                        .flatten();
+                        if need_faces {
+                            let faces = guarded(|| img.as_ref().and_then(|i| e.faces(i).ok()).unwrap_or_default()).unwrap_or_default();
+                            let rows: Vec<_> = faces.iter().map(|f| (f.bbox, f.score, f.embedding.clone())).collect();
+                            let ids = cat.add_faces(id, &rows).map_err(err)?;
+                            for (fid, f) in ids.into_iter().zip(&faces) {
+                                let _ = f.crop.save_with_format(faces_dir.join(format!("{fid}.jpg")), image::ImageFormat::Jpeg);
+                                clusters.assign(&cat, fid, &f.embedding).map_err(err)?;
+                            }
+                        }
+                        if need_pets {
+                            let pets = guarded(|| match (pe, img.as_ref()) {
+                                (Some(pe), Some(i)) => pe.pets(i).unwrap_or_default(),
+                                _ => Vec::new(),
+                            })
+                            .unwrap_or_default();
+                            let rows: Vec<_> = pets.iter().map(|p| (p.kind, p.bbox, p.score, p.embedding.clone())).collect();
+                            let ids = cat.add_pets(id, &rows).map_err(err)?;
+                            for (fid, p) in ids.into_iter().zip(&pets) {
+                                let _ = p.crop.save_with_format(faces_dir.join(format!("{fid}.jpg")), image::ImageFormat::Jpeg);
+                                pet_clusters.assign_kind(&cat, fid, &p.embedding, p.kind).map_err(err)?;
+                            }
                         }
                     }
                 }
@@ -1738,6 +1759,8 @@ struct PersonOut {
     id: i64,
     name: Option<String>,
     hidden: bool,
+    /// 0 persona, 1 gato, 2 perro.
+    kind: u8,
     cover: String,
     cover_thumb: Option<String>,
     photo_ids: Vec<i64>,
@@ -1759,6 +1782,7 @@ fn persons(state: State<AppState>) -> CmdResult<Vec<PersonOut>> {
             id: p.id,
             name: p.name,
             hidden: p.hidden,
+            kind: p.kind,
             cover: dir.join(format!("{}.jpg", p.cover_face)).to_string_lossy().into_owned(),
             cover_thumb: p.cover_thumb,
             photo_ids: p.photo_ids,
@@ -1791,9 +1815,9 @@ fn person_add_photos(state: State<AppState>, to: i64, from: Option<i64>, photo_i
 
 /// Persona nueva (con nombre) para pasarle fotos.
 #[tauri::command]
-fn person_create(state: State<AppState>, name: String) -> CmdResult<i64> {
+fn person_create(state: State<AppState>, name: String, kind: Option<u8>) -> CmdResult<i64> {
     let cat = state.catalog.lock().unwrap();
-    let id = cat.new_person().map_err(err)?;
+    let id = cat.new_person_kind(kind.unwrap_or(0).min(2)).map_err(err)?;
     let name = name.trim();
     cat.rename_person(id, if name.is_empty() { None } else { Some(name) }).map_err(err)?;
     Ok(id)

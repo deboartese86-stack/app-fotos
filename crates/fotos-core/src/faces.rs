@@ -260,34 +260,61 @@ pub fn from_blob(b: &[u8]) -> Vec<f32> {
 
 /// Reparte las caras nuevas entre las personas ya conocidas, o crea una persona
 /// nueva si la cara no se parece a ninguna.
+///
+/// Las personas y las mascotas (gatos y perros) se agrupan por separado: cada
+/// una con sus propios números y su propio parecido mínimo.
 pub struct Clusterer {
     /// persona → suma de los números de sus caras (la media, sin normalizar).
     sums: std::collections::HashMap<i64, Vec<f32>>,
+    pets: bool,
+    threshold: f32,
 }
 
 impl Clusterer {
+    /// Personas (caras).
     pub fn load(cat: &crate::catalog::Catalog) -> crate::Result<Self> {
+        Self::load_group(cat, false)
+    }
+
+    /// Mascotas: gatos y perros juntos (si el detector confunde uno, el parecido
+    /// lo lleva igualmente con el mismo animal).
+    pub fn load_pets(cat: &crate::catalog::Catalog) -> crate::Result<Self> {
+        Self::load_group(cat, true)
+    }
+
+    fn load_group(cat: &crate::catalog::Catalog, pets: bool) -> crate::Result<Self> {
         let mut sums: std::collections::HashMap<i64, Vec<f32>> = std::collections::HashMap::new();
-        for (p, e) in cat.assigned_faces()? {
+        for (p, e) in cat.assigned_faces_of(pets)? {
             let s = sums.entry(p).or_insert_with(|| vec![0.0; e.len()]);
+            if s.len() != e.len() {
+                continue;
+            }
             s.iter_mut().zip(&e).for_each(|(a, b)| *a += b);
         }
-        Ok(Clusterer { sums })
+        Ok(Clusterer { sums, pets, threshold: if pets { crate::pets::SAME_PET } else { SAME_PERSON } })
     }
 
     /// La persona más parecida a esta cara, si se parece lo suficiente.
     pub fn best(&self, emb: &[f32]) -> Option<(i64, f32)> {
         self.sums
             .iter()
+            .filter(|(_, s)| s.len() == emb.len())
             .map(|(p, s)| (*p, cosine(&normalize(s.clone()), emb)))
-            .filter(|(_, sim)| *sim >= SAME_PERSON)
+            .filter(|(_, sim)| *sim >= self.threshold)
             .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
     }
 
     pub fn assign(&mut self, cat: &crate::catalog::Catalog, face_id: i64, emb: &[f32]) -> crate::Result<i64> {
+        self.assign_kind(cat, face_id, emb, 0)
+    }
+
+    /// Como [`Clusterer::assign`]; `kind` (0 persona, 1 gato, 2 perro) es lo que
+    /// será la persona si hay que crear una nueva.
+    pub fn assign_kind(&mut self, cat: &crate::catalog::Catalog, face_id: i64, emb: &[f32], kind: u8) -> crate::Result<i64> {
+        debug_assert_eq!(self.pets, kind > 0);
         let person = match self.best(emb) {
             Some((p, _)) => p,
-            None => cat.new_person()?,
+            None => cat.new_person_kind(kind)?,
         };
         cat.set_face_person(face_id, person)?;
         let s = self.sums.entry(person).or_insert_with(|| vec![0.0; emb.len()]);

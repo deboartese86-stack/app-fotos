@@ -19,6 +19,7 @@ pub mod mega;
 pub mod metadata;
 pub mod moving;
 pub mod paths;
+pub mod pets;
 pub mod places;
 pub mod private;
 pub mod scanner;

@@ -109,13 +109,26 @@ fn scan_with(
 
     // 1. Listar candidatos (para poder mostrar el progreso).
     let mut candidates: Vec<(PathBuf, MediaKind)> = Vec::new();
-    for entry in WalkDir::new(folder).follow_links(false) {
+    // Las carpetas ocultas o del sistema (miniaturas de otras apps, papelera,
+    // Android/data, las copias de la propia app…) ni se recorren: en el móvil
+    // pueden tener decenas de miles de archivos y listarlas era lo más lento.
+    let walk = WalkDir::new(folder)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            e.depth() == 0
+                || (!is_hidden_or_system(e.path().strip_prefix(folder).unwrap_or(e.path()))
+                    // La carpeta de datos de la propia app (miniaturas…), si
+                    // alguien añade el disco entero.
+                    && Some(e.path()) != opts.thumbs_dir.parent())
+        });
+    for entry in walk {
         if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
             return Ok(report);
         }
         let Ok(entry) = entry else { continue };
-        if !entry.file_type().is_file() || is_hidden_or_system(entry.path().strip_prefix(folder).unwrap_or(entry.path())) {
+        if !entry.file_type().is_file() {
             continue;
         }
         if let Some(kind) = metadata::media_kind(entry.path()) {
@@ -132,23 +145,22 @@ fn scan_with(
 
     // 2. Lo que ya está en el catálogo, de una vez (mucho más rápido que
     // preguntar archivo por archivo cuando casi nada ha cambiado).
-    let known = catalog.files_of_volume(volume_id)?;
+    let known = if quick { catalog.files_of_volume_light(volume_id)? } else { catalog.files_of_volume(volume_id)? };
     let rels: Vec<String> = candidates
         .iter()
         .map(|(p, _)| paths::to_rel(&vol.mount_root, p).unwrap_or_default())
         .collect();
 
     catalog.begin()?;
-    let mut batch_start = std::time::Instant::now();
-    let mut pending = 0usize;
     let mut done = 0usize;
 
     // En la búsqueda automática, lo ya conocido solo se marca como visto.
     let mut work: Vec<usize> = Vec::new();
     for (i, rel) in rels.iter().enumerate() {
         match known.get(rel) {
+            // (No se escribe nada para ellos: con decenas de miles de fotos
+            // eso solo hacía esperar. Lo que falte se calcula abajo.)
             Some(f) if quick && f.status == "ok" => {
-                catalog.touch_file(f.id, gen)?;
                 report.unchanged += 1;
                 done += 1;
             }
@@ -156,6 +168,68 @@ fn scan_with(
         }
     }
 
+    process(catalog, volume_id, &candidates, &rels, &known, &work, gen, opts, cancel, &mut report, &mut progress, &mut done, &mut on_progress)?;
+
+    // 4. Solo si el escaneo terminó: lo que no se ha visto ya no está.
+    if !report.cancelled {
+        report.missing = if quick {
+            // Los conocidos de esta carpeta que ya no aparecen.
+            let here: std::collections::HashSet<&str> = rels.iter().map(|r| r.as_str()).collect();
+            let prefix = if rel_folder.is_empty() { String::new() } else { format!("{rel_folder}/") };
+            let gone: Vec<i64> = known
+                .iter()
+                .filter(|(rel, f)| {
+                    (prefix.is_empty() || rel.starts_with(&prefix))
+                        && f.status != "missing"
+                        && f.status != "trashed"
+                        && !here.contains(rel.as_str())
+                })
+                .map(|(_, f)| f.id)
+                .collect();
+            if gone.is_empty() {
+                0
+            } else {
+                catalog.begin()?;
+                let n = catalog.mark_missing_ids(&gone);
+                catalog.commit()?;
+                n?
+            }
+        } else {
+            catalog.mark_missing(volume_id, &rel_folder, gen)?
+        };
+        // Lugares y álbumes virtuales (solo en el catálogo). Si nada cambió no
+        // hace falta recalcularlos (así la búsqueda automática es ligera).
+        if report.added + report.updated + report.duplicates + report.missing > 0 {
+            crate::places::update_albums(catalog)?;
+        }
+        progress.done = progress.total;
+        progress.current.clear();
+        on_progress(&progress);
+    }
+    Ok(report)
+}
+
+/// Lee, calcula el hash y hace la miniatura de los archivos de `work` en
+/// paralelo y los guarda en el catálogo. Espera una escritura ya empezada
+/// (`begin`) y la termina.
+#[allow(clippy::too_many_arguments)]
+fn process(
+    catalog: &Catalog,
+    volume_id: i64,
+    candidates: &[(PathBuf, MediaKind)],
+    rels: &[String],
+    known: &std::collections::HashMap<String, crate::catalog::FileRow>,
+    work: &[usize],
+    gen: i64,
+    opts: &ScanOptions,
+    cancel: &AtomicBool,
+    report: &mut ScanReport,
+    progress: &mut ScanProgress,
+    done: &mut usize,
+    on_progress: &mut impl FnMut(&ScanProgress),
+) -> Result<()> {
+    let mut batch_start = std::time::Instant::now();
+    let mut pending = 0usize;
     // 3. Leer, calcular el hash y hacer la miniatura de los demás en paralelo
     // (varios archivos a la vez, uno por núcleo); el catálogo lo escribe solo
     // este hilo, en el orden en que van terminando.
@@ -171,7 +245,7 @@ fn scan_with(
         for _ in 0..threads {
             let tx = tx.clone();
             let (next, stop, takeouts, work, candidates, rels, known) =
-                (&next, &stop, &takeouts, &work, &candidates, &rels, &known);
+                (&next, &stop, &takeouts, work, candidates, rels, known);
             sc.spawn(move || loop {
                 if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
                     break;
@@ -194,15 +268,15 @@ fn scan_with(
                 stop.store(true, Ordering::Relaxed);
                 continue;  // se vacía la cola sin guardar más
             }
-            if let Err(e) = store(catalog, volume_id, &rels[i], known.get(&rels[i]), prep, gen, &mut report) {
+            if let Err(e) = store(catalog, volume_id, &rels[i], known.get(&rels[i]), prep, gen, report) {
                 failure = Some(e);
                 continue;
             }
-            done += 1;
+            *done += 1;
             pending += 1;
-            progress.done = done;
+            progress.done = *done;
             progress.current = rels[i].clone();
-            on_progress(&progress);
+            on_progress(progress);
             // Guardar a menudo (cada 25 archivos o cada segundo) para que el
             // resto de la app (borrar, favoritas, caras…) pueda escribir.
             if pending >= 25 || batch_start.elapsed() >= std::time::Duration::from_secs(1) {
@@ -222,20 +296,146 @@ fn scan_with(
         return Err(e);
     }
     catalog.commit()?;
+    Ok(())
+}
 
-    // 4. Solo si el escaneo terminó: lo que no se ha visto ya no está.
-    if !report.cancelled {
-        report.missing = catalog.mark_missing(volume_id, &rel_folder, gen)?;
-        // Lugares y álbumes virtuales (solo en el catálogo). Si nada cambió no
-        // hace falta recalcularlos (así la búsqueda automática es ligera).
-        if report.added + report.updated + report.duplicates + report.missing > 0 {
-            crate::places::update_albums(catalog)?;
+/// Mira solo estas carpetas, sin entrar en sus subcarpetas, y añade los
+/// archivos que aún no están en el catálogo. Es lo primero que hace la
+/// búsqueda automática (con las carpetas de la cámara y aquellas donde
+/// llegaron las últimas fotos) y lo que se hace cuando el sistema avisa de un
+/// archivo nuevo: así una foto recién hecha sale en uno o dos segundos, sin
+/// esperar a recorrer todo el disco. No marca nada como desaparecido.
+pub fn scan_dirs(
+    catalog: &Catalog,
+    volumes: &dyn VolumeResolver,
+    dirs: &[PathBuf],
+    opts: &ScanOptions,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(&ScanProgress),
+) -> Result<ScanReport> {
+    let mut report = ScanReport::default();
+    let mut progress = ScanProgress::default();
+    let mut done = 0usize;
+    let mut seen = std::collections::HashSet::new();
+    for dir in dirs {
+        if cancel.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            break;
         }
-        progress.done = progress.total;
-        progress.current.clear();
-        on_progress(&progress);
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        let Ok(vol) = volumes.resolve(dir) else { continue };
+        let mut candidates: Vec<(PathBuf, MediaKind)> = Vec::new();
+        // Tamaño y fecha de cada archivo: en Windows vienen gratis con la
+        // lista de la carpeta; en el móvil costaría preguntar uno a uno.
+        let mut stats: Vec<Option<(i64, i64)>> = Vec::new();
+        let now = std::time::SystemTime::now();
+        for e in rd.flatten() {
+            let name = e.file_name();
+            // Ocultos: también los «.pending-…» que usa la cámara mientras guarda.
+            if name.to_string_lossy().starts_with('.') || !e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                continue;
+            }
+            let path = e.path();
+            let Some(kind) = metadata::media_kind(&path) else { continue };
+            let st = if cfg!(windows) {
+                match e.metadata() {
+                    Ok(m) => {
+                        let mtime = m.modified().unwrap_or(UNIX_EPOCH);
+                        // Vacío o escribiéndose ahora mismo: ya se mirará después.
+                        if m.len() == 0 || now.duration_since(mtime).map(|d| d.as_secs_f64() < 1.0).unwrap_or(false) {
+                            continue;
+                        }
+                        let ns = mtime.duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0);
+                        Some((m.len() as i64, ns))
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+            candidates.push((path, kind));
+            stats.push(st);
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+        let volume_id = catalog.upsert_volume(&vol)?;
+        report.volume_label = vol.label.clone();
+        let rels: Vec<String> = candidates
+            .iter()
+            .map(|(p, _)| paths::to_rel(&vol.mount_root, p).unwrap_or_default())
+            .collect();
+        // Solo se pregunta por estos archivos (en la carpeta de la cámara son
+        // unos pocos miles como mucho): mucho menos que cargar toda la unidad.
+        let mut known = std::collections::HashMap::new();
+        let mut work = Vec::new();
+        for (i, rel) in rels.iter().enumerate() {
+            match catalog.file(volume_id, rel)? {
+                // Ya está y no ha cambiado (si se sabe): nada que hacer.
+                Some(f) if f.status == "trashed" => {}
+                Some(f) if f.status == "ok" && stats[i].map_or(true, |(size, ns)| size == f.size && ns == f.mtime_ns) => {}
+                Some(f) => {
+                    known.insert(rel.clone(), f);
+                    work.push(i);
+                }
+                None => work.push(i),
+            }
+        }
+        if work.is_empty() {
+            continue;
+        }
+        let gen = catalog.next_scan_gen()?;
+        progress.total += work.len();
+        catalog.begin()?;
+        process(catalog, volume_id, &candidates, &rels, &known, &work, gen, opts, cancel, &mut report, &mut progress, &mut done, &mut on_progress)?;
+        if report.cancelled {
+            break;
+        }
+    }
+    if report.added + report.updated + report.duplicates > 0 {
+        crate::places::update_albums(catalog)?;
     }
     Ok(report)
+}
+
+/// Carpetas donde suelen aparecer las fotos nuevas, dentro de `folder`: las
+/// de la cámara, capturas, WhatsApp y descargas, y las carpetas donde
+/// llegaron las últimas fotos del catálogo.
+pub fn hot_dirs(catalog: &Catalog, volumes: &dyn VolumeResolver, folder: &Path) -> Vec<PathBuf> {
+    const COMMON: &[&str] = &[
+        "DCIM/Camera",
+        "DCIM/Camara",
+        "DCIM/100ANDRO",
+        "DCIM/Screenshots",
+        "Pictures/Screenshots",
+        "DCIM",
+        "Pictures",
+        "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images",
+        "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video",
+        "WhatsApp/Media/WhatsApp Images",
+        "WhatsApp/Media/WhatsApp Video",
+        "Pictures/Telegram",
+        "Download",
+    ];
+    let mut out: Vec<PathBuf> = Vec::new();
+    let Ok(vol) = volumes.resolve(folder) else { return out };
+    let mut push = |p: PathBuf| {
+        if p.starts_with(folder) && !out.contains(&p) && p.is_dir() {
+            out.push(p);
+        }
+    };
+    for rel in COMMON {
+        push(paths::from_rel(&vol.mount_root, rel));
+    }
+    if let Ok(Some(id)) = catalog.volume_by_key(&vol.key) {
+        for rel in catalog.recent_dirs(id, 8).unwrap_or_default() {
+            push(paths::from_rel(&vol.mount_root, &rel));
+        }
+    }
+    out
 }
 
 /// Índices de Google Takeout por carpeta, compartidos entre los hilos.
@@ -411,7 +611,9 @@ fn read_and_hash(path: &Path, len: u64, limit: u64) -> std::io::Result<(String, 
     }
 }
 
-fn is_hidden_or_system(path: &Path) -> bool {
+/// Rutas (relativas a la carpeta añadida) que no se miran: ocultas, del
+/// sistema, datos de otras apps y las copias de la propia app.
+pub fn is_hidden_or_system(path: &Path) -> bool {
     // Datos internos de otras apps en Android (las fotos de WhatsApp viven en
     // Android/media, que sí se mira).
     let mut it = path.components().map(|c| c.as_os_str().to_string_lossy().into_owned());

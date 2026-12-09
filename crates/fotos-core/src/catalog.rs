@@ -25,6 +25,8 @@ pub struct PersonRow {
     pub name: Option<String>,
     pub hidden: bool,
     pub cover_face: i64,
+    /// 0 persona, 1 gato, 2 perro.
+    pub kind: u8,
     /// Miniatura de la foto de portada (por si la cara se marcó a mano y no tiene recorte).
     pub cover_thumb: Option<String>,
     pub photo_ids: Vec<i64>,
@@ -274,6 +276,7 @@ CREATE TABLE IF NOT EXISTS faces (
 CREATE INDEX IF NOT EXISTS faces_photo ON faces (photo_id);
 CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
 CREATE TABLE IF NOT EXISTS faces_done (photo_id INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS pets_done (photo_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS sent_pc (
     hash    TEXT PRIMARY KEY,          -- fotos ya guardadas en el ordenador
     at      TEXT NOT NULL DEFAULT (datetime('now'))
@@ -1463,7 +1466,7 @@ impl Catalog {
     /// Guarda las caras de una foto y la marca como mirada. Devuelve el id de cada cara.
     pub fn add_faces(&self, photo_id: i64, faces: &[([f32; 4], f32, Vec<f32>)]) -> Result<Vec<i64>> {
         let tx = self.write_tx()?;
-        tx.execute("DELETE FROM faces WHERE photo_id = ?1", [photo_id])?;
+        tx.execute("DELETE FROM faces WHERE photo_id = ?1 AND kind = 0 AND score >= 0", [photo_id])?;
         let mut ids = Vec::new();
         for (b, score, emb) in faces {
             tx.execute(
@@ -1477,10 +1480,54 @@ impl Catalog {
         Ok(ids)
     }
 
-    /// (fotos miradas, total de fotos que se pueden mirar)
+    /// Guarda los gatos y perros de una foto y la marca como mirada.
+    /// `pets`: (1 gato / 2 perro, caja, seguridad, números). Devuelve sus ids.
+    pub fn add_pets(&self, photo_id: i64, pets: &[(u8, [f32; 4], f32, Vec<f32>)]) -> Result<Vec<i64>> {
+        let tx = self.write_tx()?;
+        tx.execute("DELETE FROM faces WHERE photo_id = ?1 AND kind > 0 AND score >= 0", [photo_id])?;
+        let mut ids = Vec::new();
+        for (kind, b, score, emb) in pets {
+            tx.execute(
+                "INSERT INTO faces (photo_id, x, y, w, h, score, emb, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![photo_id, b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64, *score as f64, crate::faces::to_blob(emb), *kind],
+            )?;
+            ids.push(tx.last_insert_rowid());
+        }
+        tx.execute("INSERT OR IGNORE INTO pets_done (photo_id) VALUES (?1)", [photo_id])?;
+        tx.commit()?;
+        Ok(ids)
+    }
+
+    /// Fotos aún sin mirar del todo: (id, ruta del original si está conectado,
+    /// miniatura, faltan caras, faltan mascotas).
+    pub fn photos_to_look(&self, limit: usize) -> Result<Vec<(i64, Option<String>, String, bool, bool)>> {
+        let mut st = self.conn.prepare(
+            "SELECT p.id, p.thumb,
+                    (SELECT v.mount_root || char(1) || f.rel_path FROM files f JOIN volumes v ON v.id = f.volume_id
+                      WHERE f.photo_id = p.id AND f.status = 'ok' AND v.connected = 1 LIMIT 1),
+                    p.id NOT IN (SELECT photo_id FROM faces_done),
+                    p.id NOT IN (SELECT photo_id FROM pets_done)
+             FROM photos p WHERE p.kind = 'image' AND p.thumb IS NOT NULL AND p.private = 0
+             AND (p.id NOT IN (SELECT photo_id FROM faces_done) OR p.id NOT IN (SELECT photo_id FROM pets_done))
+             ORDER BY p.id DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit as i64], |r| {
+            let loc: Option<String> = r.get(2)?;
+            let path = loc.and_then(|l| {
+                let (root, rel) = l.split_once('\u{1}')?;
+                Some(crate::paths::from_rel(Path::new(root), rel).to_string_lossy().into_owned())
+            });
+            Ok((r.get(0)?, path, r.get(1)?, r.get(3)?, r.get(4)?))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// (fotos miradas, total de fotos que se pueden mirar). Mirada = ya se
+    /// buscaron caras y también gatos y perros.
     pub fn faces_progress(&self) -> Result<(i64, i64)> {
         Ok(self.conn.query_row(
-            "SELECT (SELECT COUNT(*) FROM faces_done d JOIN photos p ON p.id = d.photo_id),
+            "SELECT (SELECT COUNT(*) FROM faces_done d JOIN pets_done m ON m.photo_id = d.photo_id JOIN photos p ON p.id = d.photo_id
+                      WHERE p.kind = 'image' AND p.thumb IS NOT NULL AND p.private = 0),
                     (SELECT COUNT(*) FROM photos WHERE kind = 'image' AND thumb IS NOT NULL AND private = 0)",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1489,13 +1536,25 @@ impl Catalog {
 
     /// Caras ya asignadas a una persona: (persona, números de la cara).
     pub fn assigned_faces(&self) -> Result<Vec<(i64, Vec<f32>)>> {
-        let mut st = self.conn.prepare("SELECT person_id, emb FROM faces WHERE person_id IS NOT NULL AND excluded = 0 AND length(emb) > 0")?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, crate::faces::from_blob(&r.get::<_, Vec<u8>>(1)?))))?;
+        self.assigned_faces_of(false)
+    }
+
+    /// Como [`Catalog::assigned_faces`], de personas (`pets` falso) o de gatos y perros.
+    pub fn assigned_faces_of(&self, pets: bool) -> Result<Vec<(i64, Vec<f32>)>> {
+        let mut st = self.conn.prepare(
+            "SELECT person_id, emb FROM faces WHERE person_id IS NOT NULL AND excluded = 0 AND length(emb) > 0 AND (kind > 0) = ?1",
+        )?;
+        let rows = st.query_map([pets], |r| Ok((r.get(0)?, crate::faces::from_blob(&r.get::<_, Vec<u8>>(1)?))))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     pub fn new_person(&self) -> Result<i64> {
-        self.conn.execute("INSERT INTO persons (name) VALUES (NULL)", [])?;
+        self.new_person_kind(0)
+    }
+
+    /// Persona nueva vacía: `kind` 0 persona, 1 gato, 2 perro.
+    pub fn new_person_kind(&self, kind: u8) -> Result<i64> {
+        self.conn.execute("INSERT INTO persons (name, kind) VALUES (NULL, ?1)", [kind])?;
         Ok(self.conn.last_insert_rowid())
     }
 
@@ -1507,23 +1566,33 @@ impl Catalog {
     /// Personas con su nombre, si están ocultas, la cara de portada y sus fotos.
     pub fn persons(&self) -> Result<Vec<PersonRow>> {
         let mut st = self.conn.prepare(
-            "SELECT pe.id, pe.name, pe.hidden, f.id, f.photo_id, f.score * f.w * f.h, p.thumb
+            "SELECT pe.id, pe.name, pe.hidden, f.id, f.photo_id, f.score * f.w * f.h, p.thumb, pe.kind, f.kind
              FROM persons pe JOIN faces f ON f.person_id = pe.id AND f.excluded = 0
              JOIN photos p ON p.id = f.photo_id AND p.private = 0
              ORDER BY pe.id",
         )?;
         let mut out: Vec<PersonRow> = Vec::new();
         let mut best: Vec<f64> = Vec::new();
+        // Gatos y perros: cuántas veces se vio como gato y como perro.
+        let mut votes: Vec<[u32; 3]> = Vec::new();
         let rows = st.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, bool>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, f64>(5)?, r.get::<_, Option<String>>(6)?))
+            Ok((
+                (r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, bool>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, f64>(5)?, r.get::<_, Option<String>>(6)?),
+                (r.get::<_, u8>(7)?, r.get::<_, u8>(8)?),
+            ))
         })?;
         for row in rows {
-            let (id, name, hidden, face, photo, quality, thumb) = row?;
+            let ((id, name, hidden, face, photo, quality, thumb), (pkind, fkind)) = row?;
             if out.last().map(|p| p.id) != Some(id) {
-                out.push(PersonRow { id, name, hidden, cover_face: face, cover_thumb: None, photo_ids: Vec::new() });
+                out.push(PersonRow { id, name, hidden, cover_face: face, kind: pkind, cover_thumb: None, photo_ids: Vec::new() });
                 best.push(-1.0);
+                votes.push([0; 3]);
             }
             let i = out.len() - 1;
+            if fkind > 0 && (fkind as usize) < 3 {
+                votes[i][fkind as usize] += 1;
+                out[i].kind = if votes[i][2] > votes[i][1] { 2 } else { 1 };
+            }
             if quality > best[i] {
                 best[i] = quality;
                 out[i].cover_face = face;
@@ -1591,7 +1660,8 @@ impl Catalog {
             )?;
             if moved == 0 && !already {
                 tx.execute(
-                    "INSERT INTO faces (photo_id, x, y, w, h, score, emb, person_id) VALUES (?1, 0, 0, 0, 0, -1, x'', ?2)",
+                    "INSERT INTO faces (photo_id, x, y, w, h, score, emb, person_id, kind)
+                     VALUES (?1, 0, 0, 0, 0, -1, x'', ?2, (SELECT kind FROM persons WHERE id = ?2))",
                     params![pid, to],
                 )?;
             }
@@ -1602,7 +1672,7 @@ impl Catalog {
 
     /// Borra todo lo de caras (al desactivar la función).
     pub fn clear_faces(&self) -> Result<()> {
-        self.conn.execute_batch("DELETE FROM faces; DELETE FROM faces_done; DELETE FROM persons;")?;
+        self.conn.execute_batch("DELETE FROM faces; DELETE FROM faces_done; DELETE FROM pets_done; DELETE FROM persons;")?;
         Ok(())
     }
 
@@ -1884,6 +1954,13 @@ fn migrate(conn: &Connection) -> Result<()> {
         .exists([])?;
     if !has_ver {
         conn.execute_batch("ALTER TABLE files ADD COLUMN meta_ver INTEGER NOT NULL DEFAULT 0")?;
+    }
+    // Gatos y perros: en «caras» y «personas», `kind` 0 persona, 1 gato, 2 perro.
+    for table in ["faces", "persons"] {
+        let has_kind: bool = conn.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = 'kind'"))?.exists([])?;
+        if !has_kind {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN kind INTEGER NOT NULL DEFAULT 0"))?;
+        }
     }
     redate_videos(conn)?;
     Ok(())
